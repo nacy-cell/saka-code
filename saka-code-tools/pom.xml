@@ -17,10 +17,6 @@
             <groupId>com.saka.ai</groupId>
             <artifactId>saka-code-types</artifactId>
         </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-        </dependency>
     </dependencies>
 
 </project>
