@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without the leading "v" (e.g. 0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Resolve release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="${DISPATCH_VERSION#v}"
+          else
+            version="${REF_NAME#v}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "::error::Invalid release version '$version'; expected a semantic version such as 0.1.0"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version"
+
+      - name: Set Maven project version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: >-
+          mvn -B org.codehaus.mojo:versions-maven-plugin:2.18.0:set
+          -DnewVersion="$VERSION"
+          -DgenerateBackupPoms=false
+
+      - name: Build and test
+        run: mvn -B clean package
+
+      - name: Collect release artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          cp "saka-code-app/target/saka-code-app-${VERSION}-all.jar" "dist/saka-code-${VERSION}.jar"
+          cd dist
+          sha256sum "saka-code-${VERSION}.jar" > "saka-code-${VERSION}.jar.sha256"
+
+      - name: Compose release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          {
+            cat .github/release-intro.md
+            echo
+            echo '---'
+            echo
+            if ! gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$TAG" --jq .body > generated-notes.md; then
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${TAG}"
+            fi
+            cat generated-notes.md
+          } > release-notes.md
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET: ${{ github.sha }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; updating notes and uploading artifacts."
+            gh release edit "$TAG" --notes-file release-notes.md
+            gh release upload "$TAG" dist/* --clobber
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            gh release create "$TAG" dist/* \
+              --target "$TARGET" \
+              --title "saka-code $TAG" \
+              --notes-file release-notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "saka-code $TAG" \
+              --notes-file release-notes.md \
+              --verify-tag
+          fi
+
+      - name: Summarize release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          url="$(gh release view "$TAG" --json url --jq .url)"
+          {
+            echo "### Release $TAG published"
+            echo ""
+            echo "$url"
+          } >> "$GITHUB_STEP_SUMMARY"
