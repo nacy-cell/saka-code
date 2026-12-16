@@ -32,10 +32,6 @@ public final class RunShellTool implements Tool {
             + "\"mvn compile [flags]\", \"mvn test [flags]\". Shell operators, quotes and "
             + "whitespace inside arguments are not supported.";
     private static final Pattern SAFE_TOKEN = Pattern.compile("[A-Za-z0-9_./\\\\:=@+,-]+");
-    private static final int HEAD_CHARS = 3000;
-    private static final int TAIL_CHARS = 5000;
-    private static final boolean WINDOWS =
-            System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
     private final Path workingDirectory;
     private final Duration timeout;
@@ -79,72 +75,26 @@ public final class RunShellTool implements Tool {
         String command = ToolArguments.requireString(arguments, "command");
         List<String> tokens = parseAllowedCommand(command);
 
-        if (!Files.isDirectory(workingDirectory))
-            throw new ToolException("Working directory does not exist: " + workingDirectory);
-
-        List<String> processCommand = WINDOWS
-                ? List.of("cmd.exe", "/c", command.trim())
-                : tokens;
-
-        Process process;
-        try {
-            process = new ProcessBuilder(processCommand)
-                    .directory(workingDirectory.toFile())
-                    .redirectErrorStream(false)
-                    .start();
-        } catch (IOException e) {
-            throw new ToolException("Failed to start command: " + e.getMessage(), e);
-        }
-
-        AtomicReference<CapturedOutput> stdoutRef = new AtomicReference<>(CapturedOutput.empty());
-        AtomicReference<CapturedOutput> stderrRef = new AtomicReference<>(CapturedOutput.empty());
-        Thread stdoutThread = Thread.ofVirtual().name("run-shell-stdout")
-                .start(() -> stdoutRef.set(readStream(process.getInputStream())));
-        Thread stderrThread = Thread.ofVirtual().name("run-shell-stderr")
-                .start(() -> stderrRef.set(readStream(process.getErrorStream())));
-
-        boolean finished;
-        try {
-            finished = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            process.destroyForcibly();
-            throw new ToolException("Interrupted while running command", e);
-        }
-
-        if (!finished) {
-            process.destroyForcibly();
-            try {
-                process.waitFor(5, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        join(stdoutThread);
-        join(stderrThread);
-
-        CapturedOutput stdout = stdoutRef.get();
-        CapturedOutput stderr = stderrRef.get();
+        ProcessRunner.Result result = ProcessRunner.run(workingDirectory, tokens, timeout);
 
         StringBuilder output = new StringBuilder();
         output.append("$ ").append(command.trim()).append('\n');
 
-        if (finished) output.append("exit code: ").append(process.exitValue()).append('\n');
+        if (result.finished()) output.append("exit code: ").append(result.exitCode()).append('\n');
         else output.append("exit code: timeout\n");
 
-        appendSection(output, "stdout", stdout.text());
-        appendSection(output, "stderr", stderr.text());
-        if (finished && stdout.text().isEmpty() && stderr.text().isEmpty())
+        appendSection(output, "stdout", result.stdout());
+        appendSection(output, "stderr", result.stderr());
+        if (result.finished() && result.stdout().isEmpty() && result.stderr().isEmpty())
             output.append("(no output)\n");
 
-        if (!finished) {
+        if (!result.finished()) {
             output.append("Command timed out after ").append(timeout.toSeconds())
                     .append("s and was terminated.\n");
             return ToolResult.error(output.toString());
         }
 
-        return process.exitValue() == 0
+        return result.exitCode() == 0
                 ? ToolResult.ok(output.toString())
                 : ToolResult.error(output.toString());
     }
@@ -183,55 +133,5 @@ public final class RunShellTool implements Tool {
         output.append("--- ").append(name).append(" ---\n").append(text);
         if (!text.endsWith("\n"))
             output.append('\n');
-    }
-
-    private static void join(Thread thread) {
-        try {
-            thread.join(5000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-
-    private static CapturedOutput readStream(InputStream stream) {
-        StringBuilder head = new StringBuilder();
-        StringBuilder tail = new StringBuilder();
-        long total = 0;
-        try (Reader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
-            char[] buffer = new char[4096];
-            int read;
-            while ((read = reader.read(buffer)) != -1) {
-                total += read;
-                String chunk = new String(buffer, 0, read);
-                if (head.length() < HEAD_CHARS) {
-                    int take = Math.min(HEAD_CHARS - head.length(), chunk.length());
-                    head.append(chunk, 0, take);
-                    chunk = chunk.substring(take);
-                }
-                if (!chunk.isEmpty()) {
-                    tail.append(chunk);
-                    if (tail.length() > TAIL_CHARS)
-                        tail.delete(0, tail.length() - TAIL_CHARS);
-                }
-            }
-        } catch (IOException e) {
-            return new CapturedOutput("[failed to read output: " + e.getMessage() + "]");
-        }
-
-        boolean truncated = total > (long) head.length() + tail.length();
-        if (!truncated) {
-            if (tail.isEmpty())
-                return new CapturedOutput(head.toString());
-            return new CapturedOutput(head + tail.toString());
-        }
-        long omitted = total - head.length() - tail.length();
-        return new CapturedOutput(head + "\n...[" + omitted + " characters omitted]...\n" + tail);
-    }
-
-    private record CapturedOutput(String text) {
-        static CapturedOutput empty() {
-            return new CapturedOutput("");
-        }
     }
 }
