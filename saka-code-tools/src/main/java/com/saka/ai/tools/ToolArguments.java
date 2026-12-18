@@ -48,4 +48,14 @@ final class ToolArguments {
 
         return result;
     }
+
+    static String optionalString(Map<String, Object> arguments, String key) {
+        Object value = arguments.get(key);
+        if (value == null)
+            return null;
+        if (!(value instanceof String text))
+            throw new ToolException("Argument \"" + key + "\" must be a string");
+        return text.isBlank() ? null : text.trim();
+    }
+
 }
