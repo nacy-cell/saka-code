@@ -59,9 +59,11 @@ public final class ListFilesTool implements Tool {
         PathMatcher topLevelMatcher;
         try {
             matcher = FileSystems.getDefault().getPathMatcher("glob:" + patternText);
-            topLevelMatcher = patternText.startsWith("**/") && patternText.length() > 3
-                    ? FileSystems.getDefault().getPathMatcher("glob:" + patternText.substring(3))
-                    : null;
+            String topLevelPattern = patternText;
+            while (topLevelPattern.startsWith("**/") && topLevelPattern.length() > 3)
+                topLevelPattern = topLevelPattern.substring(3);
+            topLevelMatcher = topLevelPattern.equals(patternText)
+                    ? null : FileSystems.getDefault().getPathMatcher("glob:" + topLevelPattern);
         } catch (IllegalArgumentException e) {
             throw new ToolException("Invalid glob pattern \"" + patternText + "\": "
                     + e.getMessage());
