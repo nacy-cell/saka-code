@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 
@@ -22,6 +23,7 @@ public final class RunTestTool implements Tool {
 
     static final String OUTPUT_HEADER = "--- output ---";
     private static final Pattern TEST_CLASS = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$.]*");
+    private static final Pattern TESTS_RUN = Pattern.compile("Tests run:\\s*([\\d,]+)");
     private static final int MAX_TAIL_LINE_CHARS = 500;
 
     private final Path workingDirectory;
@@ -46,7 +48,8 @@ public final class RunTestTool implements Tool {
     @Override
     public String description() {
         return "Run Maven tests with \"mvn test\". Optionally set test_class to run a single "
-                + "test class (\"-Dtest=<class>\"). Returns PASS/FAIL, duration, exit code and "
+                + "test class (\"-Dtest=<class>\"), which also works in multi-module projects. "
+                + "Returns PASS/FAIL, duration, exit code and "
                 + "output truncated to " + MAX_OUTPUT_CHARS + " characters. "
                 + "Prefer this over run_shell when verifying changes.";
     }
@@ -71,9 +74,13 @@ public final class RunTestTool implements Tool {
 
         ProcessRunner.Result result = ProcessRunner.run(workingDirectory, tokens, timeout);
         String command = String.join(" ", tokens);
-        boolean passed = result.succeeded();
-
         String rawBody = renderBody(result);
+        boolean passed = result.succeeded();
+        if (passed && testClass != null && !testClass.isBlank() && !ranAnyTests(rawBody)) {
+            passed = false;
+            rawBody = rawBody + "\nNo tests matching \"" + testClass.trim()
+                    + "\" were executed in any module.";
+        }
         String tail = lastLines(rawBody, TAIL_LINES);
 
         StringBuilder content = new StringBuilder();
@@ -107,7 +114,20 @@ public final class RunTestTool implements Tool {
         if (!TEST_CLASS.matcher(normalized).matches())
             throw new ToolException("Invalid test_class \"" + normalized
                     + "\": expected a Java class name such as HelloTest or com.example.HelloTest");
-        return List.of("mvn", "test", "-Dtest=" + normalized);
+        return List.of("mvn", "test", "-Dtest=" + normalized,
+                "-Dsurefire.failIfNoSpecifiedTests=false");
+    }
+
+    static boolean ranAnyTests(String output) {
+        if (output == null || output.isEmpty())
+            return false;
+        Matcher matcher = TESTS_RUN.matcher(output);
+        while (matcher.find()) {
+            String count = matcher.group(1).replace(",", "");
+            if (Integer.parseInt(count) > 0)
+                return true;
+        }
+        return false;
     }
 
     static String truncate(String text, int maxChars) {

@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,10 +22,25 @@ class RunTestToolTest {
 
     @Test
     void buildsSingleClassCommand() {
-        assertEquals(List.of("mvn", "test", "-Dtest=HelloTest"),
+        assertEquals(List.of("mvn", "test", "-Dtest=HelloTest",
+                        "-Dsurefire.failIfNoSpecifiedTests=false"),
                 RunTestTool.buildCommand("HelloTest"));
-        assertEquals(List.of("mvn", "test", "-Dtest=com.saka.HelloTest"),
+        assertEquals(List.of("mvn", "test", "-Dtest=com.saka.HelloTest",
+                        "-Dsurefire.failIfNoSpecifiedTests=false"),
                 RunTestTool.buildCommand("com.saka.HelloTest"));
+    }
+
+    @Test
+    void detectsWhetherAnyTestsRan() {
+        assertTrue(RunTestTool.ranAnyTests("[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0"));
+        assertTrue(RunTestTool.ranAnyTests("[INFO] Tests run: 1,234, Failures: 0, Errors: 0, Skipped: 0"));
+        assertTrue(RunTestTool.ranAnyTests(
+                "[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\n"
+                        + "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0"));
+        assertFalse(RunTestTool.ranAnyTests("[INFO] No tests to run.\n[INFO] BUILD SUCCESS"));
+        assertFalse(RunTestTool.ranAnyTests("[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0"));
+        assertFalse(RunTestTool.ranAnyTests(""));
+        assertFalse(RunTestTool.ranAnyTests(null));
     }
 
     @Test
