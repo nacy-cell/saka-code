@@ -8,8 +8,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class TerminalAgentListenerTest {
 
@@ -33,6 +32,65 @@ class TerminalAgentListenerTest {
         String output = buffer.toString();
         assertTrue(output.contains("› Shell(mvn compile)"));
         assertTrue(output.contains("› Read(Service.java)"));
+    }
+
+    @Test
+    void rendersVerificationToolSummaries() {
+        listener.onToolCall(new ToolCall("call_1", "grep",
+                Map.of("pattern", "TODO", "path", "src")));
+        listener.onToolCall(new ToolCall("call_2", "list_files",
+                Map.of("pattern", "**/*.java")));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("› Grep(TODO, src)"));
+        assertTrue(output.contains("› ListFiles(**/*.java)"));
+    }
+
+    @Test
+    void rendersPassingTestOnASingleLineAfterTheResult() {
+        ToolCall call = new ToolCall("call_1", "run_test", Map.of("test_class", "HelloTest"));
+
+        listener.onToolCall(call);
+        assertEquals("", buffer.toString());
+
+        listener.onToolResult(call, ToolResult.ok("test output", Map.of(
+                "command", "mvn test -Dtest=HelloTest",
+                "passed", true,
+                "timed_out", false,
+                "duration_text", "12.3s",
+                "tail", "")));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("› Test(mvn test -Dtest=HelloTest) → PASS (12.3s)"));
+        assertFalse(output.contains("执行失败"));
+    }
+
+    @Test
+    void rendersFailingTestWithTheLastLines() {
+        ToolCall call = new ToolCall("call_1", "run_test", Map.of());
+
+        listener.onToolResult(call, ToolResult.error("long output", Map.of(
+                "command", "mvn test",
+                "passed", false,
+                "timed_out", false,
+                "duration_text", "8.0s",
+                "tail", "line a\nline b")));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("› Test(mvn test) → FAIL (8.0s)"));
+        assertTrue(output.contains("    line a"));
+        assertTrue(output.contains("    line b"));
+    }
+
+    @Test
+    void fallsBackToGenericFailureWhenTestMetadataIsMissing() {
+        ToolCall call = new ToolCall("call_1", "run_test", Map.of("test_class", "bad name"));
+
+        listener.onToolResult(call, ToolResult.error("Error: Invalid test_class"));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("✗ run_test 执行失败"));
+        assertTrue(output.contains("Invalid test_class"));
     }
 
     @Test
