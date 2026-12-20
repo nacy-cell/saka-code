@@ -16,7 +16,7 @@ import java.util.Objects;
 
 public final class AgentLoop {
 
-    public static final int MAX_TOOL_CALLS_PER_TURN = 10;
+    public static final int MAX_TOOL_CALLS_PER_TURN = 30;
 
     private final LlmClient llmClient;
     private final ToolRegistry tools;
