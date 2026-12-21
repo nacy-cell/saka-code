@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -90,9 +91,17 @@ public final class ProjectContextLoader {
 
     private static List<Path> memoryDirectories(Path projectRoot, Path cwd) {
         List<Path> directories = new ArrayList<>();
-        directories.add(projectRoot);
-        if (!projectRoot.equals(cwd))
+        Path current = cwd;
+        while (current != null && !current.equals(projectRoot)) {
+            directories.add(current);
+            current = current.getParent();
+        }
+        if (current == null) {
+            directories.clear();
             directories.add(cwd);
+        }
+        directories.add(projectRoot);
+        Collections.reverse(directories);
         return directories;
     }
 

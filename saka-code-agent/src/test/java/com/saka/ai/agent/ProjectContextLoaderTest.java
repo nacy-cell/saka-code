@@ -63,6 +63,26 @@ class ProjectContextLoaderTest {
     }
 
     @Test
+    void loadsMemoryLayerByLayerFromRootToWorkingDirectory() throws IOException {
+        Path root = tempDir.toAbsolutePath().normalize();
+        Files.createDirectories(root.resolve(".git"));
+        Files.writeString(root.resolve("AGENTS.md"), "root memory");
+        Path module = root.resolve("a/b");
+        Path cwd = module.resolve("c");
+        Files.createDirectories(cwd);
+        Files.writeString(module.resolve("AGENTS.md"), "module memory");
+        Files.writeString(cwd.resolve("AGENTS.md"), "cwd memory");
+
+        ProjectContext context = ProjectContextLoader.load(cwd);
+
+        assertEquals(List.of(root.resolve("AGENTS.md"), module.resolve("AGENTS.md"), cwd.resolve("AGENTS.md")),
+                context.memoryFiles());
+        String memoryPrompt = context.systemPrompts().get(1);
+        assertTrue(memoryPrompt.indexOf("root memory") < memoryPrompt.indexOf("module memory"));
+        assertTrue(memoryPrompt.indexOf("module memory") < memoryPrompt.indexOf("cwd memory"));
+    }
+
+    @Test
     void findsProjectRootByWalkingUp() throws IOException {
         Path root = tempDir.toAbsolutePath().normalize();
         Files.createDirectories(root.resolve(".git"));
