@@ -1,0 +1,29 @@
+# saka-code 项目约定
+
+## 构建
+
+- 编译：`mvn compile`
+- 测试：`mvn test`
+- 单测：`mvn test -Dtest=XxxTest -Dsurefire.failIfNoSpecifiedTests=false`（Agent 内优先用 `run_test(test_class=XxxTest)`）
+- 打包：`mvn -DskipTests package`，产物为 `saka-code-app/target/saka-code-app-*-all.jar`
+
+## 模块结构
+
+- `saka-code-types`：消息、工具调用/结果、异常等共享类型，不依赖其他模块
+- `saka-code-model`：LLM 客户端与响应解析
+- `saka-code-tools`：工具实现与注册（`Tool`、`ToolRegistry`）
+- `saka-code-session`：JSONL 会话日志与回放
+- `saka-code-agent`：Agent 主循环、system prompt、启动上下文加载
+- `saka-code-cli`：JLine 终端交互与输出渲染
+- `saka-code-app`：启动装配入口
+
+依赖方向：`app → cli → agent → model / tools / session → types`；`jline` 仅由 `cli` 引入。
+
+## 约定
+
+- Java 21，Maven 多模块；保持依赖方向，不新增反向依赖。
+- 工具名使用 snake_case；新工具需在 `Main` 注册并补单元测试。
+- 给模型的工具输出放在 `ToolResult.content()`；只给终端/审计用的结构化信息放在 `metadata()`。
+- 测试使用 JUnit 5，不依赖网络与外部服务。
+- 会话日志是审计材料，保持 JSONL 每行一条记录的格式。
+- 启动上下文约定：项目根目录 `AGENTS.md`（根目录 → 当前目录逐层追加）与 `specs/current.md`。

@@ -98,6 +98,8 @@ public final class JsonlSessionLogger implements SessionLogger {
         line.put("tool", call.name());
         line.put("is_error", result.error());
         line.put("tool_result", nullToEmpty(result.content()));
+        if (!result.metadata().isEmpty())
+            line.set("metadata", mapper.valueToTree(result.metadata()));
         write(line);
     }
 

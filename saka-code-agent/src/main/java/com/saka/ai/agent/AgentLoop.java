@@ -16,7 +16,7 @@ import java.util.Objects;
 
 public final class AgentLoop {
 
-    public static final int MAX_TOOL_CALLS_PER_TURN = 10;
+    public static final int MAX_TOOL_CALLS_PER_TURN = 30;
 
     private final LlmClient llmClient;
     private final ToolRegistry tools;
@@ -29,15 +29,30 @@ public final class AgentLoop {
                      SessionLogger sessionLogger,
                      AgentListener listener,
                      String systemPrompt) {
+        this(llmClient, tools, sessionLogger, listener,
+                List.of(Objects.requireNonNull(systemPrompt, "systemPrompt")));
+    }
+
+    public AgentLoop(LlmClient llmClient,
+                     ToolRegistry tools,
+                     SessionLogger sessionLogger,
+                     AgentListener listener,
+                     List<String> systemPrompts) {
         this.llmClient = Objects.requireNonNull(llmClient, "llmClient");
         this.tools = Objects.requireNonNull(tools, "tools");
         this.sessionLogger = Objects.requireNonNull(sessionLogger, "sessionLogger");
         this.listener = Objects.requireNonNull(listener, "listener");
 
-        Message system = Message.system(Objects.requireNonNull(systemPrompt, "systemPrompt"));
-        history.add(system);
-        persist(system);
+        List<String> prompts = List.copyOf(Objects.requireNonNull(systemPrompts, "systemPrompts"));
+        if (prompts.isEmpty())
+            throw new IllegalArgumentException("systemPrompts must not be empty");
+        for (String prompt : prompts) {
+            Message system = Message.system(Objects.requireNonNull(prompt, "systemPrompt"));
+            history.add(system);
+            persist(system);
+        }
     }
+
 
     public void runUserTurn(String input) {
         if (input == null || input.isBlank())

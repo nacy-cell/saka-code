@@ -88,6 +88,20 @@ class JsonlSessionLoggerTest {
     }
 
     @Test
+    void writesToolResultMetadataWhenPresent() throws IOException {
+        JsonlSessionLogger logger = JsonlSessionLogger.open(tempDir);
+        ToolCall call = new ToolCall("call_1", "run_test", Map.of("test_class", "HelloTest"));
+
+        logger.logToolResult(call,
+                ToolResult.ok("PASS", Map.of("passed", true, "duration_ms", 1234L)));
+        logger.close();
+
+        JsonNode line = new ObjectMapper().readTree(Files.readString(logger.path()).trim());
+        assertTrue(line.path("metadata").path("passed").asBoolean());
+        assertEquals(1234, line.path("metadata").path("duration_ms").asInt());
+    }
+
+    @Test
     void createsDistinctSessionFiles() {
         JsonlSessionLogger first = JsonlSessionLogger.open(tempDir);
         JsonlSessionLogger second = JsonlSessionLogger.open(tempDir);

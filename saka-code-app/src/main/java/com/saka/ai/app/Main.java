@@ -1,6 +1,8 @@
 package com.saka.ai.app;
 
 import com.saka.ai.agent.AgentLoop;
+import com.saka.ai.agent.ProjectContext;
+import com.saka.ai.agent.ProjectContextLoader;
 import com.saka.ai.agent.SystemPrompt;
 import com.saka.ai.cli.TerminalAgentListener;
 import com.saka.ai.cli.TerminalLoop;
@@ -8,12 +10,10 @@ import com.saka.ai.cli.TerminalOutput;
 import com.saka.ai.model.LlmConfig;
 import com.saka.ai.model.OpenAiCompatibleClient;
 import com.saka.ai.session.JsonlSessionLogger;
+import com.saka.ai.session.SessionLogger;
 import com.saka.ai.session.SessionReplayer;
-import com.saka.ai.tools.ReadFileTool;
-import com.saka.ai.tools.RunShellTool;
-import com.saka.ai.tools.Tool;
-import com.saka.ai.tools.ToolRegistry;
-import com.saka.ai.tools.WriteFileTool;
+import com.saka.ai.tools.*;
+import com.saka.ai.types.Message;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -72,18 +72,23 @@ public final class Main {
             List<Tool> toolList = List.of(
                     new ReadFileTool(workingDirectory),
                     new WriteFileTool(workingDirectory),
-                    new RunShellTool(workingDirectory));
+                    new RunShellTool(workingDirectory),
+                    new RunTestTool(workingDirectory),
+                    new GrepTool(workingDirectory),
+                    new ListFilesTool(workingDirectory));
             ToolRegistry toolRegistry = new ToolRegistry(toolList);
 
+            ProjectContext context = ProjectContextLoader.load(workingDirectory);
             TerminalAgentListener listener = new TerminalAgentListener(terminalWriter);
             AgentLoop agent = new AgentLoop(
                     new OpenAiCompatibleClient(config),
                     toolRegistry,
                     sessionLogger,
                     listener,
-                    SystemPrompt.build(workingDirectory));
+                    context.systemPrompts());
 
             printWelcome(terminalWriter, config, workingDirectory, sessionLogger.path());
+            printContextStatus(terminalWriter, sessionLogger, context);
 
             terminalLoop.run(agent::runUserTurn);
         } catch (IOException e) {
@@ -129,6 +134,22 @@ public final class Main {
         out.flush();
     }
 
+
+    private static void printContextStatus(PrintWriter out, SessionLogger sessionLogger,
+                                           ProjectContext context) {
+        for (String notice : context.notices())
+            out.println("✓ " + notice);
+        for (String warning : context.warnings()) {
+            out.println("⚠ " + warning);
+            try {
+                sessionLogger.logMessage(Message.system("[警告] " + warning));
+            } catch (RuntimeException e) {
+                out.println("⚠ 会话日志写入失败: " + e.getMessage());
+            }
+        }
+        out.flush();
+    }
+
     private static void printUsage() {
         System.out.println("""
                 saka-code - Java CLI coding agent (P1)
@@ -137,6 +158,10 @@ public final class Main {
                   saka-code                 启动交互式会话
                   saka-code --replay <file> 回放一个 JSONL 会话日志
                   saka-code --help          显示帮助
+
+                启动时自动加载:
+                  AGENTS.md         项目记忆（项目根目录 → 当前目录，逐层追加）
+                  specs/current.md  当前任务 Spec（项目根目录）
 
                 环境变量:
                   SAKA_API_KEY          API Key（必需）
