@@ -68,6 +68,28 @@ class AgentLoopTest {
     }
 
     @Test
+    void injectsMultipleSystemMessagesInOrder() {
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingLogger logger = new RecordingLogger();
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(echoTool())), logger,
+                new RecordingListener(), List.of("base prompt", "project memory", "task spec"));
+        loop.runUserTurn("go");
+
+        List<Message> history = loop.history();
+        assertEquals(5, history.size());
+        assertEquals(Role.SYSTEM, history.get(0).role());
+        assertEquals("base prompt", history.get(0).content());
+        assertEquals(Role.SYSTEM, history.get(1).role());
+        assertEquals("project memory", history.get(1).content());
+        assertEquals(Role.SYSTEM, history.get(2).role());
+        assertEquals("task spec", history.get(2).content());
+        assertEquals(Role.USER, history.get(3).role());
+        assertEquals(4, llm.calls.get(0).size());
+    }
+
+    @Test
     void stopsAfterTenToolCallsPerTurn() {
         AtomicInteger executions = new AtomicInteger();
         Tool countingTool = new Tool() {
