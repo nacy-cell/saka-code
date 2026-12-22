@@ -1,6 +1,7 @@
 package com.saka.ai.cli;
 
 import com.saka.ai.agent.AgentListener;
+import com.saka.ai.agent.AgentPhase;
 import com.saka.ai.types.ToolCall;
 import com.saka.ai.types.ToolCallText;
 import com.saka.ai.types.ToolResult;
@@ -8,17 +9,33 @@ import com.saka.ai.types.ToolResult;
 import java.io.PrintWriter;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 public final class TerminalAgentListener implements AgentListener {
 
     private static final int MAX_ERROR_LINES = 4;
 
     private final PrintWriter out;
+    private final Supplier<AgentPhase> phaseSupplier;
+    private AgentPhase fallbackPhase = AgentPhase.PLANNING;
 
     private static final String TEST_TOOL = "run_test";
 
     public TerminalAgentListener(PrintWriter out) {
+        this(out, null);
+    }
+
+    public TerminalAgentListener(PrintWriter out, Supplier<AgentPhase> phaseSupplier) {
         this.out = Objects.requireNonNull(out, "out");
+        this.phaseSupplier = phaseSupplier;
+    }
+
+    private AgentPhase phase() {
+        return phaseSupplier == null ? fallbackPhase : phaseSupplier.get();
+    }
+
+    private String prefix() {
+        return phase().prefix();
     }
 
     @Override
@@ -26,17 +43,16 @@ public final class TerminalAgentListener implements AgentListener {
         if (text == null || text.isBlank())
             return;
         String[] lines = text.strip().split("\\R", -1);
-        out.println("⏺ " + lines[0]);
+        out.println(prefix() + " ⏺ " + lines[0]);
         for (int i = 1; i < lines.length; i++)
             out.println("  " + lines[i]);
         out.flush();
     }
 
-    @Override
     public void onToolCall(ToolCall call) {
         if (TEST_TOOL.equals(call.name()))
             return; // rendered with the result so PASS/FAIL and duration stay on one line
-        out.println("› " + ToolCallText.summary(call));
+        out.println(prefix() + " › " + ToolCallText.summary(call));
         out.flush();
     }
 
@@ -53,22 +69,28 @@ public final class TerminalAgentListener implements AgentListener {
 
     @Override
     public void onWarning(String message) {
-        out.println("⚠ " + message);
+        out.println(prefix() + " ⚠ " + message);
         out.flush();
     }
 
     @Override
     public void onError(String message) {
-        out.println("✗ " + message);
+        out.println(prefix() + " ✗ " + message);
         out.flush();
     }
 
     @Override
     public void onToolLimitReached(int limit) {
-        out.println("⚠ 已达到单轮工具调用上限 (" + limit + ")，已暂停。输入“继续”可再次推进。");
+        out.println(prefix() + " ⚠ 已达到单轮工具调用上限 (" + limit + ")，已暂停。输入“继续”可再次推进。");
         out.flush();
     }
 
+    @Override
+    public void onPhaseChanged(AgentPhase from, AgentPhase to) {
+        fallbackPhase = to;
+        out.println("── 阶段切换: " + from.prefix() + " → " + to.prefix() + " ──");
+        out.flush();
+    }
 
     private void renderTestResult(ToolCall call, ToolResult result) {
         Map<String, Object> metadata = result.metadata();
@@ -85,7 +107,7 @@ public final class TerminalAgentListener implements AgentListener {
         boolean timedOut = Boolean.TRUE.equals(metadata.get("timed_out"));
         String status = passed ? "PASS" : timedOut ? "TIMEOUT" : "FAIL";
 
-        out.println("› Test(" + command + ") → " + status
+        out.println(prefix() + " › Test(" + command + ") → " + status
                 + (duration.isEmpty() ? "" : " (" + duration + ")"));
         if (!passed) {
             String tail = metadata.get("tail") instanceof String text ? text.strip() : "";
@@ -104,7 +126,7 @@ public final class TerminalAgentListener implements AgentListener {
         for (String line : lines) {
             if (line.isBlank())
                 continue;
-            out.println("    " + line);
+            out.println(prefix() + "    " + line);
             if (++printed >= MAX_ERROR_LINES) {
                 if (lines.length > printed)
                     out.println("    ...");

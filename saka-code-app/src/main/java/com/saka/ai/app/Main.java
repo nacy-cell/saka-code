@@ -1,9 +1,6 @@
 package com.saka.ai.app;
 
-import com.saka.ai.agent.AgentLoop;
-import com.saka.ai.agent.ProjectContext;
-import com.saka.ai.agent.ProjectContextLoader;
-import com.saka.ai.agent.SystemPrompt;
+import com.saka.ai.agent.*;
 import com.saka.ai.cli.TerminalAgentListener;
 import com.saka.ai.cli.TerminalLoop;
 import com.saka.ai.cli.TerminalOutput;
@@ -79,13 +76,17 @@ public final class Main {
             ToolRegistry toolRegistry = new ToolRegistry(toolList);
 
             ProjectContext context = ProjectContextLoader.load(workingDirectory);
+            PhaseStateMachine phases = new PhaseStateMachine();
             TerminalAgentListener listener = new TerminalAgentListener(terminalWriter);
             AgentLoop agent = new AgentLoop(
                     new OpenAiCompatibleClient(config),
                     toolRegistry,
                     sessionLogger,
                     listener,
-                    context.systemPrompts());
+                    context.systemPrompts(),
+                    phases);
+            terminalLoop.setPromptSupplier(() -> phases.current().prefix() + " > ");
+
 
             printWelcome(terminalWriter, config, workingDirectory, sessionLogger.path());
             printContextStatus(terminalWriter, sessionLogger, context);
