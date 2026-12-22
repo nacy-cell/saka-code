@@ -23,6 +23,7 @@ public final class AgentLoop {
     private final SessionLogger sessionLogger;
     private final AgentListener listener;
     private final List<Message> history = new ArrayList<>();
+    private final PhaseStateMachine phases;
 
     public AgentLoop(LlmClient llmClient,
                      ToolRegistry tools,
@@ -38,10 +39,20 @@ public final class AgentLoop {
                      SessionLogger sessionLogger,
                      AgentListener listener,
                      List<String> systemPrompts) {
+        this(llmClient, tools, sessionLogger, listener, systemPrompts, new PhaseStateMachine());
+    }
+
+    public AgentLoop(LlmClient llmClient,
+                     ToolRegistry tools,
+                     SessionLogger sessionLogger,
+                     AgentListener listener,
+                     List<String> systemPrompts,
+                     PhaseStateMachine phases) {
         this.llmClient = Objects.requireNonNull(llmClient, "llmClient");
         this.tools = Objects.requireNonNull(tools, "tools");
         this.sessionLogger = Objects.requireNonNull(sessionLogger, "sessionLogger");
         this.listener = Objects.requireNonNull(listener, "listener");
+        this.phases = Objects.requireNonNull(phases, "phases");
 
         List<String> prompts = List.copyOf(Objects.requireNonNull(systemPrompts, "systemPrompts"));
         if (prompts.isEmpty())
@@ -78,6 +89,7 @@ public final class AgentLoop {
             Message assistant = Message.assistant(response.content(), response.toolCalls());
             history.add(assistant);
             persist(assistant);
+            phases.onUserInput(input).ifPresent(this::handlePhaseTransition);
 
             if (!response.hasToolCalls()) {
                 if (response.content() != null && !response.content().isBlank())
@@ -101,15 +113,33 @@ public final class AgentLoop {
 
                 listener.onToolCall(call);
                 ToolResult result;
-                try {
-                    result = tools.execute(call);
-                } catch (RuntimeException e) {
-                    result = ToolResult.error("Error: " + e.getMessage());
+//                try {
+//                    result = tools.execute(call);
+//                } catch (RuntimeException e) {
+//                    result = ToolResult.error("Error: " + e.getMessage());
+//                }
+                boolean executed = true;
+                String rejection = phases.allows(call.name())
+                        ? null
+                        : phases.rejectionMessage(call.name());
+                if (rejection != null) {
+                    result = ToolResult.error(rejection);
+                    executed = false;
+                } else {
+                    try {
+                        result = tools.execute(call);
+                    } catch (RuntimeException e) {
+                        result = ToolResult.error("Error: " + e.getMessage());
+                    }
                 }
                 listener.onToolResult(call, result);
                 history.add(Message.tool(call.id(), result.content()));
                 persistToolResult(call, result);
                 toolCallsUsed++;
+
+                if (executed && "run_test".equals(call.name()))
+                    phases.onTestResult(testPassed(result)).ifPresent(this::handlePhaseTransition);
+
             }
 
             if (limitReached) {
@@ -121,6 +151,22 @@ public final class AgentLoop {
 
     public List<Message> history() {
         return Collections.unmodifiableList(history);
+    }
+
+    public AgentPhase phase() {
+        return phases.current();
+    }
+
+    private void handlePhaseTransition(PhaseStateMachine.Transition transition) {
+        listener.onPhaseChanged(transition.from(), transition.to());
+        persist(Message.system("[阶段] " + transition.from().prefix() + " → "
+                + transition.to().prefix() + "（" + transition.to().name() + "）"));
+    }
+
+    private static boolean testPassed(ToolResult result) {
+        if (result.error())
+            return false;
+        return !Boolean.FALSE.equals(result.metadata().get("passed"));
     }
 
     private void persist(Message message) {

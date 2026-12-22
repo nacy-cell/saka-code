@@ -20,4 +20,7 @@ public interface AgentListener {
 
     default void onToolLimitReached(int limit) {
     }
+
+    default void onPhaseChanged(AgentPhase from, AgentPhase to) {
+    }
 }
