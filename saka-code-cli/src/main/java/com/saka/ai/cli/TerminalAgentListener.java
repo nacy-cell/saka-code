@@ -2,6 +2,7 @@ package com.saka.ai.cli;
 
 import com.saka.ai.agent.AgentListener;
 import com.saka.ai.agent.AgentPhase;
+import com.saka.ai.agent.RetryLimitReport;
 import com.saka.ai.types.ToolCall;
 import com.saka.ai.types.ToolCallText;
 import com.saka.ai.types.ToolResult;
@@ -132,6 +133,31 @@ public final class TerminalAgentListener implements AgentListener {
                     out.println("    ...");
                 break;
             }
+        }
+        out.flush();
+    }
+
+    @Override
+    public void onRetryLimitReached(RetryLimitReport report) {
+        out.println(prefix() + " ⚠ run_test 连续失败 " + report.failures()
+                + " 次，已暂停并等待用户指令。");
+        out.println("失败任务: " + report.task());
+        out.println("最后一次测试: " + report.testCommand());
+        out.println("已尝试修复:");
+        if (report.attemptedFixes().isEmpty()) {
+            out.println("  （无）");
+        } else {
+            int index = 1;
+            for (String fix : report.attemptedFixes())
+                out.println("  " + index++ + ". " + fix);
+        }
+        out.println("最后 30 行输出:");
+        String tail = report.tailOutput().strip();
+        if (tail.isEmpty()) {
+            out.println("  （无输出）");
+        } else {
+            for (String line : tail.split("\\R"))
+                out.println("    " + line);
         }
         out.flush();
     }

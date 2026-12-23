@@ -322,6 +322,66 @@ class AgentLoopTest {
                 listener.phaseChanges);
     }
 
+    @Test
+    void pausesAfterThreeConsecutiveTestFailures() {
+        AtomicInteger testRuns = new AtomicInteger();
+        Tool writeFile = namedTool("write_file", ToolResult.ok("written"), new AtomicInteger());
+        Tool runTest = namedTool("run_test", ToolResult.error("test failed", Map.of(
+                        "passed", false,
+                        "command", "mvn test -Dtest=DemoTest",
+                        "tail_30", "AssertionFailedError: expected 1 but was 2\n  at DemoTest.java:12")),
+                testRuns);
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_1", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "A.java")))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_3", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_4", "write_file", Map.of("path", "B.java")))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_5", "run_test", Map.of()))));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm,
+                new ToolRegistry(List.of(writeFile, runTest)),
+                new RecordingLogger(), listener, List.of("system"), phases);
+        loop.runUserTurn("fix failing tests");
+
+        assertEquals(5, llm.calls.size());
+        assertEquals(3, testRuns.get());
+        assertEquals(1, listener.retryReports.size());
+        RetryLimitReport report = listener.retryReports.get(0);
+        assertEquals("fix failing tests", report.task());
+        assertEquals("mvn test -Dtest=DemoTest", report.testCommand());
+        assertEquals(3, report.failures());
+        assertEquals(List.of("write_file A.java", "write_file B.java"), report.attemptedFixes());
+        assertTrue(report.tailOutput().contains("DemoTest.java:12"));
+        assertEquals(AgentPhase.EXECUTING, loop.phase());
+        assertTrue(listener.errors.isEmpty());
+    }
+
+    @Test
+    void doesNotPauseWhenFailuresAreNotConsecutive() {
+        ToolResult fail = ToolResult.error("failed", Map.of("passed", false, "command", "mvn test"));
+        ToolResult pass = ToolResult.ok("passed", Map.of("passed", true, "command", "mvn test"));
+        Tool runTest = sequencingTool("run_test", List.of(fail, fail, pass, fail, fail), new AtomicInteger());
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_1", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_2", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_3", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_4", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_5", "run_test", Map.of()))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(runTest)),
+                new RecordingLogger(), listener, "system");
+        loop.runUserTurn("fix");
+
+        assertTrue(listener.retryReports.isEmpty());
+        assertEquals(List.of("done"), listener.texts);
+    }
+
     private static AgentLoop newLoop(LlmClient llm, ToolRegistry tools, SessionLogger logger,
                                      AgentListener listener, List<String> prompts) {
         return new AgentLoop(llm, tools, logger, listener, prompts,
@@ -331,6 +391,31 @@ class AgentLoopTest {
     private static AgentLoop newLoop(LlmClient llm, ToolRegistry tools, SessionLogger logger,
                                      AgentListener listener, String prompt) {
         return newLoop(llm, tools, logger, listener, List.of(prompt));
+    }
+
+    private static Tool sequencingTool(String name, List<ToolResult> results, AtomicInteger executions) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public String description() {
+                return name;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public ToolResult execute(Map<String, Object> arguments) {
+                int index = executions.getAndIncrement();
+                return results.get(Math.min(index, results.size() - 1));
+            }
+        };
     }
 
     private static Tool namedTool(String name, ToolResult result, AtomicInteger executions) {
@@ -441,6 +526,7 @@ class AgentLoopTest {
         private final List<ToolCall> toolCalls = new ArrayList<>();
         private final List<ToolResult> toolResults = new ArrayList<>();
         private final List<PhaseStateMachine.Transition> phaseChanges = new ArrayList<>();
+        private final List<RetryLimitReport> retryReports = new ArrayList<>();
         private int limit;
 
         @Override
@@ -476,6 +562,11 @@ class AgentLoopTest {
         @Override
         public void onPhaseChanged(AgentPhase from, AgentPhase to) {
             phaseChanges.add(new PhaseStateMachine.Transition(from, to));
+        }
+
+        @Override
+        public void onRetryLimitReached(RetryLimitReport report) {
+            retryReports.add(report);
         }
     }
 }

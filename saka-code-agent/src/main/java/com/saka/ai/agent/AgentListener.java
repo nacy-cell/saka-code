@@ -23,4 +23,7 @@ public interface AgentListener {
 
     default void onPhaseChanged(AgentPhase from, AgentPhase to) {
     }
+
+    default void onRetryLimitReached(RetryLimitReport report) {
+    }
 }

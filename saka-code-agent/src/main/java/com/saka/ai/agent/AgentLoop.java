@@ -4,10 +4,7 @@ import com.saka.ai.model.ChatResponse;
 import com.saka.ai.model.LlmClient;
 import com.saka.ai.session.SessionLogger;
 import com.saka.ai.tools.ToolRegistry;
-import com.saka.ai.types.Message;
-import com.saka.ai.types.ModelException;
-import com.saka.ai.types.ToolCall;
-import com.saka.ai.types.ToolResult;
+import com.saka.ai.types.*;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,6 +14,8 @@ import java.util.Objects;
 public final class AgentLoop {
 
     public static final int MAX_TOOL_CALLS_PER_TURN = 30;
+    public static final int MAX_CONSECUTIVE_TEST_FAILURES = 3;
+    public static final int RETRY_REPORT_TAIL_LINES = 30;
 
     private final LlmClient llmClient;
     private final ToolRegistry tools;
@@ -24,6 +23,9 @@ public final class AgentLoop {
     private final AgentListener listener;
     private final List<Message> history = new ArrayList<>();
     private final PhaseStateMachine phases;
+    private String currentTask = "";
+    private int consecutiveTestFailures = 0;
+    private final List<String> attemptedFixes = new ArrayList<>();
 
     public AgentLoop(LlmClient llmClient,
                      ToolRegistry tools,
@@ -72,6 +74,8 @@ public final class AgentLoop {
         Message user = Message.user(input);
         history.add(user);
         persist(user);
+        if (!PhaseStateMachine.isExecutionConfirmation(input))
+            currentTask = input;
 
         int toolCallsUsed = 0;
         while (true) {
@@ -100,7 +104,16 @@ public final class AgentLoop {
                 listener.onAssistantText(response.content());
 
             boolean limitReached = false;
+            boolean paused = false;
+            String pauseMessage = null;
             for (ToolCall call : response.toolCalls()) {
+                if (paused) {
+                    ToolResult skipped = ToolResult.error(pauseMessage);
+                    history.add(Message.tool(call.id(), skipped.content()));
+                    persistToolResult(call, skipped);
+                    continue;
+                }
+
                 if (toolCallsUsed >= MAX_TOOL_CALLS_PER_TURN) {
                     String message = "Error: per-turn tool-call limit of "
                             + MAX_TOOL_CALLS_PER_TURN + " reached; this call was not executed.";
@@ -113,11 +126,6 @@ public final class AgentLoop {
 
                 listener.onToolCall(call);
                 ToolResult result;
-//                try {
-//                    result = tools.execute(call);
-//                } catch (RuntimeException e) {
-//                    result = ToolResult.error("Error: " + e.getMessage());
-//                }
                 boolean executed = true;
                 String rejection = phases.allows(call.name())
                         ? null
@@ -137,11 +145,37 @@ public final class AgentLoop {
                 persistToolResult(call, result);
                 toolCallsUsed++;
 
-                if (executed && "run_test".equals(call.name()))
-                    phases.onTestResult(testPassed(result)).ifPresent(this::handlePhaseTransition);
+                if (executed && "run_test".equals(call.name())) {
+                    boolean passed = testPassed(result);
+                    phases.onTestResult(passed).ifPresent(this::handlePhaseTransition);
+                    if (passed) {
+                        consecutiveTestFailures = 0;
+                        attemptedFixes.clear();
+                    } else {
+                        consecutiveTestFailures++;
+                        if (consecutiveTestFailures >= MAX_CONSECUTIVE_TEST_FAILURES) {
+                            RetryLimitReport report = buildRetryLimitReport(call, result);
+                            listener.onRetryLimitReached(report);
+                            persist(Message.system("[重试上限] run_test 连续失败 "
+                                    + MAX_CONSECUTIVE_TEST_FAILURES
+                                    + " 次，已暂停并等待用户指令。失败任务：" + report.task()
+                                    + "；最后一次测试：" + report.testCommand()));
+                            consecutiveTestFailures = 0;
+                            attemptedFixes.clear();
+                            paused = true;
+                            pauseMessage = "Error: run_test 连续失败 " + MAX_CONSECUTIVE_TEST_FAILURES
+                                    + " 次，已暂停并等待用户指令；此工具调用未执行。";
+                        }
+                    }
+                } else if (executed && "write_file".equals(call.name()) && !result.error()
+                        && consecutiveTestFailures > 0) {
+                    attemptedFixes.add("write_file " + writePath(call));
+                }
 
             }
 
+            if (paused)
+                return;
             if (limitReached) {
                 listener.onToolLimitReached(MAX_TOOL_CALLS_PER_TURN);
                 return;
@@ -167,6 +201,38 @@ public final class AgentLoop {
         if (result.error())
             return false;
         return !Boolean.FALSE.equals(result.metadata().get("passed"));
+    }
+
+    private RetryLimitReport buildRetryLimitReport(ToolCall call, ToolResult result) {
+        String command = result.metadata().get("command") instanceof String text
+                && !text.isBlank()
+                ? text
+                : ToolCallText.summary(call);
+        String tail = result.metadata().get("tail_30") instanceof String text
+                ? text
+                : lastLines(result.content(), RETRY_REPORT_TAIL_LINES);
+        String task = currentTask == null || currentTask.isBlank() ? "(未命名任务)" : currentTask;
+        return new RetryLimitReport(task, command, MAX_CONSECUTIVE_TEST_FAILURES,
+                List.copyOf(attemptedFixes), tail);
+    }
+
+    private static String writePath(ToolCall call) {
+        Object value = call.arguments().get("path");
+        return value instanceof String text && !text.isBlank() ? text.trim() : "?";
+    }
+
+    static String lastLines(String text, int maxLines) {
+        if (text == null || text.isBlank())
+            return "";
+        String[] lines = text.split("\\R");
+        List<String> selected = new ArrayList<>();
+        for (int i = lines.length - 1; i >= 0 && selected.size() < maxLines; i--) {
+            String line = lines[i];
+            if (line.isBlank())
+                continue;
+            selected.add(0, line);
+        }
+        return String.join("\n", selected);
     }
 
     private void persist(Message message) {

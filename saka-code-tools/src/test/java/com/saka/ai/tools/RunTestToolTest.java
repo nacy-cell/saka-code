@@ -1,6 +1,5 @@
 package com.saka.ai.tools;
 
-
 import com.saka.ai.types.ToolException;
 import org.junit.jupiter.api.Test;
 
@@ -80,6 +79,19 @@ class RunTestToolTest {
                 line 28
                 line 29
                 line 30""", tail);
+    }
+
+    @Test
+    void keepsThirtyLinesForRetryReports() {
+        StringBuilder output = new StringBuilder();
+        for (int i = 1; i <= 35; i++)
+            output.append("line ").append(i).append('\n');
+
+        String tail = RunTestTool.lastLines(output.toString(), RunTestTool.RETRY_REPORT_TAIL_LINES);
+
+        assertEquals(30, tail.lines().count());
+        assertTrue(tail.startsWith("line 6\n"));
+        assertTrue(tail.endsWith("line 35"));
     }
 
     @Test

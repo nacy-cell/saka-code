@@ -1,12 +1,16 @@
 package com.saka.ai.cli;
 
+import com.saka.ai.agent.AgentPhase;
+import com.saka.ai.agent.RetryLimitReport;
 import com.saka.ai.types.ToolCall;
 import com.saka.ai.types.ToolResult;
 import org.junit.jupiter.api.Test;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -121,5 +125,61 @@ class TerminalAgentListenerTest {
         String output = buffer.toString();
         assertTrue(output.contains("✗ run_shell 执行失败"));
         assertTrue(output.contains("BUILD FAILURE"));
+    }
+
+    @Test
+    void prefixesOutputWithCurrentPhase() {
+        AtomicReference<AgentPhase> phase = new AtomicReference<>(AgentPhase.PLANNING);
+        StringWriter outputBuffer = new StringWriter();
+        TerminalAgentListener phased = new TerminalAgentListener(
+                new PrintWriter(outputBuffer), phase::get);
+
+        phased.onAssistantText("plan first");
+        phased.onToolCall(new ToolCall("call_1", "read_file", Map.of("path", "A.java")));
+        assertEquals("[规划] ⏺ plan first", outputBuffer.toString().lines().findFirst().orElse(""));
+        assertTrue(outputBuffer.toString().contains("[规划] › Read(A.java)"));
+
+        phase.set(AgentPhase.EXECUTING);
+        phased.onAssistantText("edit now");
+        assertTrue(outputBuffer.toString().contains("[执行] ⏺ edit now"));
+    }
+
+    @Test
+    void rendersPhaseChangeAndUpdatesFallbackPhase() {
+        listener.onPhaseChanged(AgentPhase.PLANNING, AgentPhase.EXECUTING);
+        listener.onAssistantText("next");
+
+        String output = buffer.toString();
+        assertTrue(output.contains("── 阶段切换: [规划] → [执行] ──"));
+        assertTrue(output.contains("[执行] ⏺ next"));
+    }
+
+    @Test
+    void rendersRetryLimitReport() {
+        listener.onPhaseChanged(AgentPhase.PLANNING, AgentPhase.EXECUTING);
+        listener.onRetryLimitReached(new RetryLimitReport(
+                "修复 DemoTest", "mvn test -Dtest=DemoTest", 3,
+                List.of("write_file A.java", "write_file B.java"),
+                "expected 1 but was 2\nat DemoTest.java:12"));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("[执行] ⚠ run_test 连续失败 3 次，已暂停并等待用户指令。"));
+        assertTrue(output.contains("失败任务: 修复 DemoTest"));
+        assertTrue(output.contains("最后一次测试: mvn test -Dtest=DemoTest"));
+        assertTrue(output.contains("已尝试修复:"));
+        assertTrue(output.contains("1. write_file A.java"));
+        assertTrue(output.contains("2. write_file B.java"));
+        assertTrue(output.contains("最后 30 行输出:"));
+        assertTrue(output.contains("    expected 1 but was 2"));
+    }
+
+    @Test
+    void rendersRetryLimitReportWithNoFixesOrOutput() {
+        listener.onRetryLimitReached(new RetryLimitReport("任务", "mvn test", 3, List.of(), ""));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("  （无）"));
+        assertTrue(output.contains("最后 30 行输出:"));
+        assertTrue(output.contains("  （无输出）"));
     }
 }
