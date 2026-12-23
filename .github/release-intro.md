@@ -1,6 +1,6 @@
 ### 功能
 
-- 新增验证工具：`run_test`（可传 `test_class` 单跑测试类，输出截断，无匹配测试判 FAIL）、`grep`、`list_files`
-- 启动时自动注入项目记忆 `AGENTS.md`（项目根目录 → 当前目录逐层追加）与任务 Spec `specs/current.md`，终端提示加载结果与警告
-- 终端测试结果摘要：`› Test(...) → PASS/FAIL (耗时)`
-- 工具结果携带结构化 metadata；单轮工具调用上限提升至 30
+- 阶段状态机：初始 `[规划]` 仅只读工具，用户输入“执行”进入 `[执行]`，`run_test` 通过后进入 `[验证]`；终端提示符与输出带阶段前缀
+- 重试上限：`run_test` 连续失败 3 次自动暂停，输出失败任务、最后 30 行输出与已尝试修复列表
+- Reverse Sync：新增 `report_spec_mismatch` 工具；代码与 Spec 不一致时等待用户确认是否更新 Spec，未确认前禁止修改 `specs/current.md`
+- 阶段切换、重试暂停与 Reverse Sync 事件记录到 JSONL 会话日志
