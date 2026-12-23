@@ -13,7 +13,7 @@
 - `saka-code-model`：LLM 客户端与响应解析
 - `saka-code-tools`：工具实现与注册（`Tool`、`ToolRegistry`）
 - `saka-code-session`：JSONL 会话日志与回放
-- `saka-code-agent`：Agent 主循环、system prompt、启动上下文加载
+- `saka-code-agent`：Agent 主循环、system prompt、启动上下文加载、阶段状态机与 Reverse Sync 门禁
 - `saka-code-cli`：JLine 终端交互与输出渲染
 - `saka-code-app`：启动装配入口
 
@@ -27,3 +27,6 @@
 - 测试使用 JUnit 5，不依赖网络与外部服务。
 - 会话日志是审计材料，保持 JSONL 每行一条记录的格式。
 - 启动上下文约定：项目根目录 `AGENTS.md`（根目录 → 当前目录逐层追加）与 `specs/current.md`。
+- 阶段权限由 `PhaseStateMachine` 强制执行（`PLANNING` 只读、`EXECUTING` 全部、`VERIFYING` 仅 `run_test` 与只读；`report_spec_mismatch` 各阶段可用）。
+- 修改 `specs/current.md` 必须先经 `report_spec_mismatch` 与用户确认；确认后需先更新 Spec 再执行其他修改。
+- `run_test` 连续失败 3 次会暂停当前轮次并等待用户指令；阶段切换、重试暂停与 Reverse Sync 事件以 `role=system` 写入会话日志。

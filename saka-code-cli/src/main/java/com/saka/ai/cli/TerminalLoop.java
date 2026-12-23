@@ -9,6 +9,8 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
+import java.util.function.Supplier;
 
 public final class TerminalLoop implements AutoCloseable {
 
@@ -18,6 +20,7 @@ public final class TerminalLoop implements AutoCloseable {
     private final LineReader reader;
     private final TerminalOutput output;
     private final PrintWriter out;
+    private Supplier<String> promptSupplier = () -> PROMPT;
 
     private TerminalLoop(LineReader reader, TerminalOutput output) {
         this.reader = reader;
@@ -45,11 +48,15 @@ public final class TerminalLoop implements AutoCloseable {
         return out;
     }
 
+    public void setPromptSupplier(Supplier<String> promptSupplier) {
+        this.promptSupplier = Objects.requireNonNull(promptSupplier, "promptSupplier");
+    }
+
     public void run(Handler handler) {
         while (true) {
             String line;
             try {
-                line = reader.readLine(PROMPT);
+                line = reader.readLine(promptSupplier.get());
             } catch (UserInterruptException e) {
                 continue;
             } catch (EndOfFileException e) {
@@ -87,6 +94,7 @@ public final class TerminalLoop implements AutoCloseable {
         out.println("命令：");
         out.println("  /help  显示帮助");
         out.println("  /exit  退出会话（Ctrl-D 相同）");
+        out.println("阶段：初始 [规划] 仅可只读；输入“执行”进入 [执行]；测试通过后进入 [验证]");
         out.flush();
     }
 

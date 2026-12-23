@@ -23,5 +23,8 @@ class ToolCallTextTest {
         assertEquals("ListFiles(**/*.java)",
                 ToolCallText.summary(new ToolCall("5", "list_files",
                         Map.of("pattern", "**/*.java"))));
+        assertEquals("SpecMismatch(src/Foo.java:12)",
+                ToolCallText.summary(new ToolCall("6", "report_spec_mismatch",
+                        Map.of("spec", "s", "actual", "a", "location", "src/Foo.java:12"))));
     }
 }

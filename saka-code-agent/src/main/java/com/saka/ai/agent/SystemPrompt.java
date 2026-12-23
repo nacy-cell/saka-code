@@ -16,6 +16,12 @@ public final class SystemPrompt {
                 - run_shell 只允许 ls、cat、mvn compile、mvn test，不要尝试其他命令。
                 - 工具返回错误时，先阅读错误信息再修正，不要盲目重复同一次调用。
                 - 任务完成且验证通过后，停止调用工具，用简洁的中文总结改动与验证结果。
+
+                阶段与约束：
+                - 运行时以阶段状态机强制限制工具：初始为 [规划]，仅允许只读工具（read_file、grep、list_files）；先阅读代码并制定计划，等待用户输入“执行”进入 [执行]（全部工具）。
+                - run_test 通过后进入 [验证]，仅允许 run_test 与只读工具；测试失败会自动回到 [执行]。阶段不允许的工具会返回错误提示，不要尝试绕过。
+                - run_test 连续失败 3 次会被运行时暂停并等待用户指令；请阅读失败输出后再修复，不要盲目重复同一次尝试。
+                - 若发现代码与 Spec 不一致，必须调用 report_spec_mismatch 报告 Spec 描述、实际发现与文件:行号，等待用户确认是否更新 Spec；不得自行修改 specs/current.md，也不得自行决定以哪一方为准。用户确认更新后，必须先更新 Spec 再继续。
                 """.formatted(workingDirectory.toAbsolutePath().normalize());
     }
 }

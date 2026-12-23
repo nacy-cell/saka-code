@@ -1,9 +1,6 @@
 package com.saka.ai.app;
 
-import com.saka.ai.agent.AgentLoop;
-import com.saka.ai.agent.ProjectContext;
-import com.saka.ai.agent.ProjectContextLoader;
-import com.saka.ai.agent.SystemPrompt;
+import com.saka.ai.agent.*;
 import com.saka.ai.cli.TerminalAgentListener;
 import com.saka.ai.cli.TerminalLoop;
 import com.saka.ai.cli.TerminalOutput;
@@ -75,17 +72,27 @@ public final class Main {
                     new RunShellTool(workingDirectory),
                     new RunTestTool(workingDirectory),
                     new GrepTool(workingDirectory),
-                    new ListFilesTool(workingDirectory));
+                    new ListFilesTool(workingDirectory),
+                    new ReportSpecMismatchTool());
             ToolRegistry toolRegistry = new ToolRegistry(toolList);
 
             ProjectContext context = ProjectContextLoader.load(workingDirectory);
+            Path specFile = context.specFile() != null
+                    ? context.specFile()
+                    : context.projectRoot().resolve(ProjectContextLoader.SPEC_FILE);
+            PhaseStateMachine phases = new PhaseStateMachine();
             TerminalAgentListener listener = new TerminalAgentListener(terminalWriter);
             AgentLoop agent = new AgentLoop(
                     new OpenAiCompatibleClient(config),
                     toolRegistry,
                     sessionLogger,
                     listener,
-                    context.systemPrompts());
+                    context.systemPrompts(),
+                    workingDirectory,
+                    specFile,
+                    phases);
+            terminalLoop.setPromptSupplier(() -> phases.current().prefix() + " > ");
+
 
             printWelcome(terminalWriter, config, workingDirectory, sessionLogger.path());
             printContextStatus(terminalWriter, sessionLogger, context);
@@ -158,6 +165,10 @@ public final class Main {
                   saka-code                 启动交互式会话
                   saka-code --replay <file> 回放一个 JSONL 会话日志
                   saka-code --help          显示帮助
+
+                阶段:
+                  启动默认 [规划]（仅只读工具），输入“执行”进入 [执行]；
+                  run_test 通过后进入 [验证]（仅 run_test 与只读工具），失败回到 [执行]。
 
                 启动时自动加载:
                   AGENTS.md         项目记忆（项目根目录 → 当前目录，逐层追加）

@@ -13,6 +13,7 @@ import com.saka.ai.types.ToolException;
 import com.saka.ai.types.ToolResult;
 import com.saka.ai.types.ToolSpec;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
@@ -29,6 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentLoopTest {
 
+    @TempDir
+    Path tempDir;
+
     @Test
     void executesToolThenReturnsFinalAnswer() {
         ToolCall call = new ToolCall("call_1", "echo", Map.of("value", "hi"));
@@ -38,7 +42,7 @@ class AgentLoopTest {
         RecordingLogger logger = new RecordingLogger();
         RecordingListener listener = new RecordingListener();
 
-        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(echoTool())), logger,
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(echoTool())), logger,
                 listener, "system prompt");
         loop.runUserTurn("go");
 
@@ -73,7 +77,7 @@ class AgentLoopTest {
         llm.add(new ChatResponse("done", List.of()));
         RecordingLogger logger = new RecordingLogger();
 
-        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(echoTool())), logger,
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(echoTool())), logger,
                 new RecordingListener(), List.of("base prompt", "project memory", "task spec"));
         loop.runUserTurn("go");
 
@@ -118,7 +122,7 @@ class AgentLoopTest {
                 List.of(new ToolCall("call_" + messages.size(), "count", Map.of())));
         RecordingListener listener = new RecordingListener();
 
-        AgentLoop loop = new AgentLoop(loopingLlm, new ToolRegistry(List.of(countingTool)),
+        AgentLoop loop = newLoop(loopingLlm, new ToolRegistry(List.of(countingTool)),
                 new RecordingLogger(), listener, "system");
         loop.runUserTurn("loop forever");
 
@@ -137,7 +141,7 @@ class AgentLoopTest {
         llm.fail(new ModelException("boom"));
         RecordingListener listener = new RecordingListener();
 
-        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(echoTool())),
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(echoTool())),
                 new RecordingLogger(), listener, "system");
         loop.runUserTurn("hi");
 
@@ -176,7 +180,7 @@ class AgentLoopTest {
         llm.add(new ChatResponse("recovered", List.of()));
         RecordingListener listener = new RecordingListener();
 
-        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(failingTool)),
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(failingTool)),
                 new RecordingLogger(), listener, "system");
         loop.runUserTurn("try");
 
@@ -213,12 +217,404 @@ class AgentLoopTest {
         llm.add(new ChatResponse("done", List.of()));
         RecordingListener listener = new RecordingListener();
 
-        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(echoTool())),
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(echoTool())),
                 failingLogger, listener, "system");
         loop.runUserTurn("hi");
 
         assertEquals(List.of("done"), listener.texts);
         assertFalse(listener.warnings.isEmpty());
+    }
+
+    @Test
+    void startsInPlanningAndRejectsMutatingTools() {
+        AtomicInteger writes = new AtomicInteger();
+        Tool writeFile = namedTool("write_file", ToolResult.ok("written"), writes);
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "write_file", Map.of("path", "A.java")))));
+        llm.add(new ChatResponse("need confirmation", List.of()));
+        RecordingListener listener = new RecordingListener();
+        RecordingLogger logger = new RecordingLogger();
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(writeFile)), logger,
+                listener, "system");
+        loop.runUserTurn("create A.java");
+
+        assertEquals(AgentPhase.PLANNING, loop.phase());
+        assertEquals(0, writes.get());
+        assertEquals(1, listener.toolResults.size());
+        assertTrue(listener.toolResults.get(0).error());
+        assertTrue(listener.toolResults.get(0).content().contains("[规划]"));
+        assertTrue(listener.phaseChanges.isEmpty());
+        assertEquals(List.of("need confirmation"), listener.texts);
+    }
+
+    @Test
+    void executionConfirmationSwitchesToExecutingAndUnlocksTools() {
+        AtomicInteger writes = new AtomicInteger();
+        Tool writeFile = namedTool("write_file", ToolResult.ok("written"), writes);
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "write_file", Map.of("path", "A.java")))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+        RecordingLogger logger = new RecordingLogger();
+        PhaseStateMachine phases = new PhaseStateMachine();
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(writeFile)), logger,
+                listener, List.of("system"), phases);
+        loop.runUserTurn("执行");
+
+        assertEquals(AgentPhase.EXECUTING, loop.phase());
+        assertEquals(1, writes.get());
+        assertEquals(List.of(new PhaseStateMachine.Transition(AgentPhase.PLANNING, AgentPhase.EXECUTING)),
+                listener.phaseChanges);
+        assertEquals(5, loop.history().size());
+        assertTrue(logger.events.contains("msg:system"));
+        assertTrue(listener.errors.isEmpty());
+    }
+
+    @Test
+    void passingTestMovesToVerifyingAndBlocksWrites() {
+        AtomicInteger writes = new AtomicInteger();
+        Tool writeFile = namedTool("write_file", ToolResult.ok("written"), writes);
+        Tool runTest = namedTool("run_test",
+                ToolResult.ok("PASS", Map.of("passed", true)), new AtomicInteger());
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_1", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "A.java")))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(writeFile, runTest)),
+                new RecordingLogger(), listener, List.of("system"), phases);
+        loop.runUserTurn("verify");
+
+        assertEquals(AgentPhase.VERIFYING, loop.phase());
+        assertEquals(0, writes.get());
+        assertEquals(2, listener.toolResults.size());
+        assertFalse(listener.toolResults.get(0).error());
+        assertTrue(listener.toolResults.get(1).error());
+        assertTrue(listener.toolResults.get(1).content().contains("[验证]"));
+        assertEquals(List.of(new PhaseStateMachine.Transition(AgentPhase.EXECUTING, AgentPhase.VERIFYING)),
+                listener.phaseChanges);
+    }
+
+    @Test
+    void failedTestReturnsFromVerifyingToExecuting() {
+        AtomicInteger writes = new AtomicInteger();
+        Tool writeFile = namedTool("write_file", ToolResult.ok("written"), writes);
+        Tool runTest = namedTool("run_test",
+                ToolResult.error("FAIL", Map.of("passed", false)), new AtomicInteger());
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_1", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "A.java")))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.VERIFYING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(writeFile, runTest)),
+                new RecordingLogger(), listener, List.of("system"), phases);
+        loop.runUserTurn("fix");
+
+        assertEquals(AgentPhase.EXECUTING, loop.phase());
+        assertEquals(1, writes.get());
+        assertEquals(List.of(new PhaseStateMachine.Transition(AgentPhase.VERIFYING, AgentPhase.EXECUTING)),
+                listener.phaseChanges);
+    }
+
+    @Test
+    void pausesAfterThreeConsecutiveTestFailures() {
+        AtomicInteger testRuns = new AtomicInteger();
+        Tool writeFile = namedTool("write_file", ToolResult.ok("written"), new AtomicInteger());
+        Tool runTest = namedTool("run_test", ToolResult.error("test failed", Map.of(
+                        "passed", false,
+                        "command", "mvn test -Dtest=DemoTest",
+                        "tail_30", "AssertionFailedError: expected 1 but was 2\n  at DemoTest.java:12")),
+                testRuns);
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_1", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "A.java")))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_3", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_4", "write_file", Map.of("path", "B.java")))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_5", "run_test", Map.of()))));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm,
+                new ToolRegistry(List.of(writeFile, runTest)),
+                new RecordingLogger(), listener, List.of("system"), phases);
+        loop.runUserTurn("fix failing tests");
+
+        assertEquals(5, llm.calls.size());
+        assertEquals(3, testRuns.get());
+        assertEquals(1, listener.retryReports.size());
+        RetryLimitReport report = listener.retryReports.get(0);
+        assertEquals("fix failing tests", report.task());
+        assertEquals("mvn test -Dtest=DemoTest", report.testCommand());
+        assertEquals(3, report.failures());
+        assertEquals(List.of("write_file A.java", "write_file B.java"), report.attemptedFixes());
+        assertTrue(report.tailOutput().contains("DemoTest.java:12"));
+        assertEquals(AgentPhase.EXECUTING, loop.phase());
+        assertTrue(listener.errors.isEmpty());
+    }
+
+    @Test
+    void doesNotPauseWhenFailuresAreNotConsecutive() {
+        ToolResult fail = ToolResult.error("failed", Map.of("passed", false, "command", "mvn test"));
+        ToolResult pass = ToolResult.ok("passed", Map.of("passed", true, "command", "mvn test"));
+        Tool runTest = sequencingTool("run_test", List.of(fail, fail, pass, fail, fail), new AtomicInteger());
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_1", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_2", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_3", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_4", "run_test", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(new ToolCall("call_5", "run_test", Map.of()))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+
+        AgentLoop loop = newLoop(llm, new ToolRegistry(List.of(runTest)),
+                new RecordingLogger(), listener, "system");
+        loop.runUserTurn("fix");
+
+        assertTrue(listener.retryReports.isEmpty());
+        assertEquals(List.of("done"), listener.texts);
+    }
+
+    @Test
+    void specMismatchPausesUntilUserConfirmsUpdate() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool reportTool = namedTool("report_spec_mismatch",
+                ToolResult.ok("reported", Map.of(
+                        "spec_mismatch", true,
+                        "spec", "GET /health 返回 ok",
+                        "actual", "返回 404",
+                        "location", "HealthController.java:12")),
+                new AtomicInteger());
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "report_spec_mismatch", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "src/A.java")))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_3", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_4", "write_file", Map.of("path", "src/A.java")))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(reportTool, writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile, phases);
+        loop.runUserTurn("implement feature");
+
+        assertEquals(1, listener.specMismatches.size());
+        assertEquals("GET /health 返回 ok", listener.specMismatches.get(0).spec());
+        assertEquals("HealthController.java:12", listener.specMismatches.get(0).location());
+        assertEquals(1, llm.calls.size());
+        assertTrue(writes.isEmpty());
+
+        loop.runUserTurn("maybe");
+
+        assertEquals(1, llm.calls.size());
+        assertEquals(1, listener.warnings.size());
+        assertTrue(writes.isEmpty());
+
+        loop.runUserTurn("y");
+
+        assertEquals(5, llm.calls.size());
+        assertEquals(List.of("specs/current.md", "src/A.java"), writes);
+        assertEquals(List.of(true), listener.specSyncDecisions);
+        assertEquals(List.of("specs/current.md"), listener.specUpdated);
+        assertEquals(List.of("done"), listener.texts);
+        assertEquals(4, listener.toolResults.size());
+        assertTrue(listener.toolResults.get(1).error());
+        assertTrue(listener.toolResults.get(1).content().contains("必须先使用 write_file 更新"));
+        assertFalse(listener.toolResults.get(2).error());
+        assertFalse(listener.toolResults.get(3).error());
+        assertTrue(listener.errors.isEmpty());
+    }
+
+    @Test
+    void rejectingSpecUpdateKeepsSpecLocked() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool reportTool = namedTool("report_spec_mismatch",
+                ToolResult.ok("reported", Map.of(
+                        "spec_mismatch", true,
+                        "spec", "s",
+                        "actual", "a",
+                        "location", "Foo.java:1")),
+                new AtomicInteger());
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "report_spec_mismatch", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse("kept spec", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(reportTool, writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile, phases);
+        loop.runUserTurn("task");
+        loop.runUserTurn("n");
+
+        assertTrue(writes.isEmpty());
+        assertEquals(List.of(false), listener.specSyncDecisions);
+        assertTrue(listener.toolResults.get(1).error());
+        assertTrue(listener.toolResults.get(1).content().contains("Reverse Sync"));
+        assertEquals(List.of("kept spec"), listener.texts);
+    }
+
+    @Test
+    void confirmedSpecUpdateCanWriteSpecWhilePlanning() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool reportTool = namedTool("report_spec_mismatch",
+                ToolResult.ok("reported", Map.of(
+                        "spec_mismatch", true,
+                        "spec", "s",
+                        "actual", "a",
+                        "location", "Foo.java:1")),
+                new AtomicInteger());
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "report_spec_mismatch", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_3", "write_file", Map.of("path", "src/A.java")))));
+        llm.add(new ChatResponse("spec updated", List.of()));
+        RecordingListener listener = new RecordingListener();
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(reportTool, writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile,
+                new PhaseStateMachine());
+        loop.runUserTurn("plan feature");
+        loop.runUserTurn("y");
+
+        assertEquals(List.of("specs/current.md"), writes);
+        assertEquals(AgentPhase.PLANNING, loop.phase());
+        assertEquals(3, listener.toolResults.size());
+        assertTrue(listener.toolResults.get(2).error());
+        assertTrue(listener.toolResults.get(2).content().contains("[规划]"));
+    }
+
+    @Test
+    void blocksDirectSpecWriteWithoutReverseSync() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse("blocked", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile, phases);
+        loop.runUserTurn("update spec");
+
+        assertTrue(writes.isEmpty());
+        assertTrue(listener.toolResults.get(0).error());
+        assertTrue(listener.toolResults.get(0).content().contains("Reverse Sync"));
+    }
+
+    private static AgentLoop newLoop(LlmClient llm, ToolRegistry tools, SessionLogger logger,
+                                     AgentListener listener, List<String> prompts) {
+        return new AgentLoop(llm, tools, logger, listener, prompts,
+                new PhaseStateMachine(AgentPhase.EXECUTING));
+    }
+
+    private static AgentLoop newLoop(LlmClient llm, ToolRegistry tools, SessionLogger logger,
+                                     AgentListener listener, String prompt) {
+        return newLoop(llm, tools, logger, listener, List.of(prompt));
+    }
+
+    private static Tool argsTool(String name, String argKey, List<String> recorded, ToolResult result) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public String description() {
+                return name;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public ToolResult execute(Map<String, Object> arguments) {
+                recorded.add(String.valueOf(arguments.get(argKey)));
+                return result;
+            }
+        };
+    }
+
+    private static Tool sequencingTool(String name, List<ToolResult> results, AtomicInteger executions) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public String description() {
+                return name;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public ToolResult execute(Map<String, Object> arguments) {
+                int index = executions.getAndIncrement();
+                return results.get(Math.min(index, results.size() - 1));
+            }
+        };
+    }
+
+    private static Tool namedTool(String name, ToolResult result, AtomicInteger executions) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public String description() {
+                return name;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public ToolResult execute(Map<String, Object> arguments) {
+                executions.incrementAndGet();
+                return result;
+            }
+        };
     }
 
     private static Tool echoTool() {
@@ -303,6 +699,11 @@ class AgentLoopTest {
         private final List<String> warnings = new ArrayList<>();
         private final List<ToolCall> toolCalls = new ArrayList<>();
         private final List<ToolResult> toolResults = new ArrayList<>();
+        private final List<PhaseStateMachine.Transition> phaseChanges = new ArrayList<>();
+        private final List<RetryLimitReport> retryReports = new ArrayList<>();
+        private final List<SpecMismatch> specMismatches = new ArrayList<>();
+        private final List<Boolean> specSyncDecisions = new ArrayList<>();
+        private final List<String> specUpdated = new ArrayList<>();
         private int limit;
 
         @Override
@@ -333,6 +734,31 @@ class AgentLoopTest {
         @Override
         public void onToolLimitReached(int limit) {
             this.limit = limit;
+        }
+
+        @Override
+        public void onPhaseChanged(AgentPhase from, AgentPhase to) {
+            phaseChanges.add(new PhaseStateMachine.Transition(from, to));
+        }
+
+        @Override
+        public void onRetryLimitReached(RetryLimitReport report) {
+            retryReports.add(report);
+        }
+
+        @Override
+        public void onSpecMismatch(SpecMismatch mismatch) {
+            specMismatches.add(mismatch);
+        }
+
+        @Override
+        public void onSpecSyncDecision(boolean updateSpec) {
+            specSyncDecisions.add(updateSpec);
+        }
+
+        @Override
+        public void onSpecUpdated(String path) {
+            specUpdated.add(path);
         }
     }
 }

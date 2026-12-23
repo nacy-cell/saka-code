@@ -25,6 +25,7 @@ public final class RunTestTool implements Tool {
     private static final Pattern TEST_CLASS = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$.]*");
     private static final Pattern TESTS_RUN = Pattern.compile("Tests run:\\s*([\\d,]+)");
     private static final int MAX_TAIL_LINE_CHARS = 500;
+    public static final int RETRY_REPORT_TAIL_LINES = 30;
 
     private final Path workingDirectory;
     private final Duration timeout;
@@ -101,6 +102,7 @@ public final class RunTestTool implements Tool {
         metadata.put("duration_ms", result.duration().toMillis());
         metadata.put("duration_text", formatDuration(result.duration()));
         metadata.put("tail", tail);
+        metadata.put("tail_30", lastLines(rawBody, RETRY_REPORT_TAIL_LINES));
 
         return passed
                 ? ToolResult.ok(content.toString(), metadata)
