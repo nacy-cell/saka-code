@@ -74,6 +74,7 @@ public final class AgentLoop {
         Message user = Message.user(input);
         history.add(user);
         persist(user);
+        phases.onUserInput(input).ifPresent(this::handlePhaseTransition);
         if (!PhaseStateMachine.isExecutionConfirmation(input))
             currentTask = input;
 
@@ -93,7 +94,6 @@ public final class AgentLoop {
             Message assistant = Message.assistant(response.content(), response.toolCalls());
             history.add(assistant);
             persist(assistant);
-            phases.onUserInput(input).ifPresent(this::handlePhaseTransition);
 
             if (!response.hasToolCalls()) {
                 if (response.content() != null && !response.content().isBlank())
