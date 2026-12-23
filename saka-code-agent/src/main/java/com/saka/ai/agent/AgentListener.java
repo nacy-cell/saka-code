@@ -26,4 +26,13 @@ public interface AgentListener {
 
     default void onRetryLimitReached(RetryLimitReport report) {
     }
+
+    default void onSpecMismatch(SpecMismatch mismatch) {
+    }
+
+    default void onSpecSyncDecision(boolean updateSpec) {
+    }
+
+    default void onSpecUpdated(String path) {
+    }
 }

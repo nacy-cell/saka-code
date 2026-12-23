@@ -13,6 +13,7 @@ public final class ToolCallText {
             case "run_test" -> "Test(" + testCommand(args) + ")";
             case "grep" -> "Grep(" + grepTarget(args) + ")";
             case "list_files" -> "ListFiles(" + stringArg(args, "pattern") + ")";
+            case "report_spec_mismatch" -> "SpecMismatch(" + stringArg(args, "location") + ")";
             default -> call.name();
         };
     }

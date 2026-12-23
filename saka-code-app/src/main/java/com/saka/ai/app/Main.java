@@ -72,10 +72,14 @@ public final class Main {
                     new RunShellTool(workingDirectory),
                     new RunTestTool(workingDirectory),
                     new GrepTool(workingDirectory),
-                    new ListFilesTool(workingDirectory));
+                    new ListFilesTool(workingDirectory),
+                    new ReportSpecMismatchTool());
             ToolRegistry toolRegistry = new ToolRegistry(toolList);
 
             ProjectContext context = ProjectContextLoader.load(workingDirectory);
+            Path specFile = context.specFile() != null
+                    ? context.specFile()
+                    : context.projectRoot().resolve(ProjectContextLoader.SPEC_FILE);
             PhaseStateMachine phases = new PhaseStateMachine();
             TerminalAgentListener listener = new TerminalAgentListener(terminalWriter);
             AgentLoop agent = new AgentLoop(
@@ -84,6 +88,8 @@ public final class Main {
                     sessionLogger,
                     listener,
                     context.systemPrompts(),
+                    workingDirectory,
+                    specFile,
                     phases);
             terminalLoop.setPromptSupplier(() -> phases.current().prefix() + " > ");
 

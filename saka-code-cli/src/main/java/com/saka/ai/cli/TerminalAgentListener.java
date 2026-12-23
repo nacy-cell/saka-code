@@ -3,6 +3,7 @@ package com.saka.ai.cli;
 import com.saka.ai.agent.AgentListener;
 import com.saka.ai.agent.AgentPhase;
 import com.saka.ai.agent.RetryLimitReport;
+import com.saka.ai.agent.SpecMismatch;
 import com.saka.ai.types.ToolCall;
 import com.saka.ai.types.ToolCallText;
 import com.saka.ai.types.ToolResult;
@@ -117,6 +118,30 @@ public final class TerminalAgentListener implements AgentListener {
                     out.println("    " + line);
             }
         }
+        out.flush();
+    }
+
+
+    @Override
+    public void onSpecMismatch(SpecMismatch mismatch) {
+        out.println(prefix() + " ⚠ Reverse Sync：发现代码与 Spec 不一致");
+        out.println("  Spec 描述: " + mismatch.spec());
+        out.println("  实际发现: " + mismatch.actual() + "（" + mismatch.location() + "）");
+        out.println("  是否更新 Spec？(y/n)");
+        out.flush();
+    }
+
+    @Override
+    public void onSpecSyncDecision(boolean updateSpec) {
+        out.println(prefix() + (updateSpec
+                ? " ✓ 已确认更新 Spec。"
+                : " ✓ 已拒绝更新 Spec，保持 Spec 不变。"));
+        out.flush();
+    }
+
+    @Override
+    public void onSpecUpdated(String path) {
+        out.println(prefix() + " ✓ Spec 已更新: " + path);
         out.flush();
     }
 

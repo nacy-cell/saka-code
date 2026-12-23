@@ -13,6 +13,7 @@ import com.saka.ai.types.ToolException;
 import com.saka.ai.types.ToolResult;
 import com.saka.ai.types.ToolSpec;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
@@ -28,6 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentLoopTest {
+
+    @TempDir
+    Path tempDir;
 
     @Test
     void executesToolThenReturnsFinalAnswer() {
@@ -382,6 +386,151 @@ class AgentLoopTest {
         assertEquals(List.of("done"), listener.texts);
     }
 
+    @Test
+    void specMismatchPausesUntilUserConfirmsUpdate() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool reportTool = namedTool("report_spec_mismatch",
+                ToolResult.ok("reported", Map.of(
+                        "spec_mismatch", true,
+                        "spec", "GET /health 返回 ok",
+                        "actual", "返回 404",
+                        "location", "HealthController.java:12")),
+                new AtomicInteger());
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "report_spec_mismatch", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "src/A.java")))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_3", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_4", "write_file", Map.of("path", "src/A.java")))));
+        llm.add(new ChatResponse("done", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(reportTool, writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile, phases);
+        loop.runUserTurn("implement feature");
+
+        assertEquals(1, listener.specMismatches.size());
+        assertEquals("GET /health 返回 ok", listener.specMismatches.get(0).spec());
+        assertEquals("HealthController.java:12", listener.specMismatches.get(0).location());
+        assertEquals(1, llm.calls.size());
+        assertTrue(writes.isEmpty());
+
+        loop.runUserTurn("maybe");
+
+        assertEquals(1, llm.calls.size());
+        assertEquals(1, listener.warnings.size());
+        assertTrue(writes.isEmpty());
+
+        loop.runUserTurn("y");
+
+        assertEquals(5, llm.calls.size());
+        assertEquals(List.of("specs/current.md", "src/A.java"), writes);
+        assertEquals(List.of(true), listener.specSyncDecisions);
+        assertEquals(List.of("specs/current.md"), listener.specUpdated);
+        assertEquals(List.of("done"), listener.texts);
+        assertEquals(4, listener.toolResults.size());
+        assertTrue(listener.toolResults.get(1).error());
+        assertTrue(listener.toolResults.get(1).content().contains("必须先使用 write_file 更新"));
+        assertFalse(listener.toolResults.get(2).error());
+        assertFalse(listener.toolResults.get(3).error());
+        assertTrue(listener.errors.isEmpty());
+    }
+
+    @Test
+    void rejectingSpecUpdateKeepsSpecLocked() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool reportTool = namedTool("report_spec_mismatch",
+                ToolResult.ok("reported", Map.of(
+                        "spec_mismatch", true,
+                        "spec", "s",
+                        "actual", "a",
+                        "location", "Foo.java:1")),
+                new AtomicInteger());
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "report_spec_mismatch", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse("kept spec", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(reportTool, writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile, phases);
+        loop.runUserTurn("task");
+        loop.runUserTurn("n");
+
+        assertTrue(writes.isEmpty());
+        assertEquals(List.of(false), listener.specSyncDecisions);
+        assertTrue(listener.toolResults.get(1).error());
+        assertTrue(listener.toolResults.get(1).content().contains("Reverse Sync"));
+        assertEquals(List.of("kept spec"), listener.texts);
+    }
+
+    @Test
+    void confirmedSpecUpdateCanWriteSpecWhilePlanning() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool reportTool = namedTool("report_spec_mismatch",
+                ToolResult.ok("reported", Map.of(
+                        "spec_mismatch", true,
+                        "spec", "s",
+                        "actual", "a",
+                        "location", "Foo.java:1")),
+                new AtomicInteger());
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "report_spec_mismatch", Map.of()))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_2", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_3", "write_file", Map.of("path", "src/A.java")))));
+        llm.add(new ChatResponse("spec updated", List.of()));
+        RecordingListener listener = new RecordingListener();
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(reportTool, writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile,
+                new PhaseStateMachine());
+        loop.runUserTurn("plan feature");
+        loop.runUserTurn("y");
+
+        assertEquals(List.of("specs/current.md"), writes);
+        assertEquals(AgentPhase.PLANNING, loop.phase());
+        assertEquals(3, listener.toolResults.size());
+        assertTrue(listener.toolResults.get(2).error());
+        assertTrue(listener.toolResults.get(2).content().contains("[规划]"));
+    }
+
+    @Test
+    void blocksDirectSpecWriteWithoutReverseSync() {
+        Path specFile = tempDir.resolve("specs/current.md");
+        List<String> writes = new ArrayList<>();
+        Tool writeFile = argsTool("write_file", "path", writes, ToolResult.ok("written"));
+        ScriptedLlmClient llm = new ScriptedLlmClient();
+        llm.add(new ChatResponse(null, List.of(
+                new ToolCall("call_1", "write_file", Map.of("path", "specs/current.md")))));
+        llm.add(new ChatResponse("blocked", List.of()));
+        RecordingListener listener = new RecordingListener();
+        PhaseStateMachine phases = new PhaseStateMachine(AgentPhase.EXECUTING);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(List.of(writeFile)),
+                new RecordingLogger(), listener, List.of("system"), tempDir, specFile, phases);
+        loop.runUserTurn("update spec");
+
+        assertTrue(writes.isEmpty());
+        assertTrue(listener.toolResults.get(0).error());
+        assertTrue(listener.toolResults.get(0).content().contains("Reverse Sync"));
+    }
+
     private static AgentLoop newLoop(LlmClient llm, ToolRegistry tools, SessionLogger logger,
                                      AgentListener listener, List<String> prompts) {
         return new AgentLoop(llm, tools, logger, listener, prompts,
@@ -391,6 +540,31 @@ class AgentLoopTest {
     private static AgentLoop newLoop(LlmClient llm, ToolRegistry tools, SessionLogger logger,
                                      AgentListener listener, String prompt) {
         return newLoop(llm, tools, logger, listener, List.of(prompt));
+    }
+
+    private static Tool argsTool(String name, String argKey, List<String> recorded, ToolResult result) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public String description() {
+                return name;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public ToolResult execute(Map<String, Object> arguments) {
+                recorded.add(String.valueOf(arguments.get(argKey)));
+                return result;
+            }
+        };
     }
 
     private static Tool sequencingTool(String name, List<ToolResult> results, AtomicInteger executions) {
@@ -527,6 +701,9 @@ class AgentLoopTest {
         private final List<ToolResult> toolResults = new ArrayList<>();
         private final List<PhaseStateMachine.Transition> phaseChanges = new ArrayList<>();
         private final List<RetryLimitReport> retryReports = new ArrayList<>();
+        private final List<SpecMismatch> specMismatches = new ArrayList<>();
+        private final List<Boolean> specSyncDecisions = new ArrayList<>();
+        private final List<String> specUpdated = new ArrayList<>();
         private int limit;
 
         @Override
@@ -567,6 +744,21 @@ class AgentLoopTest {
         @Override
         public void onRetryLimitReached(RetryLimitReport report) {
             retryReports.add(report);
+        }
+
+        @Override
+        public void onSpecMismatch(SpecMismatch mismatch) {
+            specMismatches.add(mismatch);
+        }
+
+        @Override
+        public void onSpecSyncDecision(boolean updateSpec) {
+            specSyncDecisions.add(updateSpec);
+        }
+
+        @Override
+        public void onSpecUpdated(String path) {
+            specUpdated.add(path);
         }
     }
 }

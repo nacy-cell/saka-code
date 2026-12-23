@@ -2,6 +2,7 @@ package com.saka.ai.cli;
 
 import com.saka.ai.agent.AgentPhase;
 import com.saka.ai.agent.RetryLimitReport;
+import com.saka.ai.agent.SpecMismatch;
 import com.saka.ai.types.ToolCall;
 import com.saka.ai.types.ToolResult;
 import org.junit.jupiter.api.Test;
@@ -181,5 +182,23 @@ class TerminalAgentListenerTest {
         assertTrue(output.contains("  （无）"));
         assertTrue(output.contains("最后 30 行输出:"));
         assertTrue(output.contains("  （无输出）"));
+    }
+
+    @Test
+    void rendersSpecMismatchPromptAndResolution() {
+        listener.onSpecMismatch(new SpecMismatch(
+                "GET /health 返回 ok", "返回 404", "HealthController.java:12"));
+        listener.onSpecSyncDecision(true);
+        listener.onSpecUpdated("specs/current.md");
+        listener.onSpecSyncDecision(false);
+
+        String output = buffer.toString();
+        assertTrue(output.contains("[规划] ⚠ Reverse Sync：发现代码与 Spec 不一致"));
+        assertTrue(output.contains("Spec 描述: GET /health 返回 ok"));
+        assertTrue(output.contains("实际发现: 返回 404（HealthController.java:12）"));
+        assertTrue(output.contains("是否更新 Spec？(y/n)"));
+        assertTrue(output.contains("[规划] ✓ 已确认更新 Spec。"));
+        assertTrue(output.contains("[规划] ✓ Spec 已更新: specs/current.md"));
+        assertTrue(output.contains("[规划] ✓ 已拒绝更新 Spec，保持 Spec 不变。"));
     }
 }
