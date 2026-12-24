@@ -9,6 +9,8 @@ public final class ToolCallText {
         return switch (call.name()) {
             case "read_file" -> "Read(" + stringArg(args, "path") + ")";
             case "write_file" -> "Write(" + stringArg(args, "path") + ")";
+            case "replace_text" -> "Edit(" + stringArg(args, "path") + ")";
+            case "edit_multiple" -> "Edit(" + editCount(args) + ")";
             case "run_shell" -> "Shell(" + stringArg(args, "command") + ")";
             case "run_test" -> "Test(" + testCommand(args) + ")";
             case "grep" -> "Grep(" + grepTarget(args) + ")";
@@ -16,6 +18,12 @@ public final class ToolCallText {
             case "report_spec_mismatch" -> "SpecMismatch(" + stringArg(args, "location") + ")";
             default -> call.name();
         };
+    }
+
+    private static String editCount(Map<String, Object> args) {
+        Object edits = args.get("edits");
+        int count = edits instanceof java.util.List<?> list ? list.size() : 0;
+        return count + (count == 1 ? " edit" : " edits");
     }
 
     private static String testCommand(Map<String, Object> args) {
