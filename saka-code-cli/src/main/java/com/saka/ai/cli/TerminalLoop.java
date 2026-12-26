@@ -1,5 +1,6 @@
 package com.saka.ai.cli;
 
+import com.saka.ai.agent.SkillRegistry;
 import org.jline.reader.EndOfFileException;
 import org.jline.reader.LineReader;
 import org.jline.reader.LineReaderBuilder;
@@ -10,6 +11,7 @@ import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 public final class TerminalLoop implements AutoCloseable {
@@ -21,6 +23,7 @@ public final class TerminalLoop implements AutoCloseable {
     private final TerminalOutput output;
     private final PrintWriter out;
     private Supplier<String> promptSupplier = () -> PROMPT;
+    private SkillRegistry skills;
 
     private TerminalLoop(LineReader reader, TerminalOutput output) {
         this.reader = reader;
@@ -52,6 +55,18 @@ public final class TerminalLoop implements AutoCloseable {
         this.promptSupplier = Objects.requireNonNull(promptSupplier, "promptSupplier");
     }
 
+    public void setSkillRegistry(SkillRegistry skills) {
+        this.skills = skills;
+    }
+
+    public String readConfirmation() {
+        try {
+            return reader.readLine("");
+        } catch (UserInterruptException | EndOfFileException e) {
+            return null;
+        }
+    }
+
     public void run(Handler handler) {
         while (true) {
             String line;
@@ -75,8 +90,22 @@ public final class TerminalLoop implements AutoCloseable {
                 printHelp();
                 continue;
             }
+
+            String agentInput = input;
+            if (input.startsWith("/")) {
+                Optional<String> expanded = skills == null
+                        ? Optional.empty()
+                        : skills.expandCommand(input);
+                if (expanded.isEmpty()) {
+                    out.println("未知命令: " + input + "。输入 /help 查看可用命令。");
+                    out.flush();
+                    continue;
+                }
+                agentInput = expanded.get();
+            }
+
             try {
-                handler.handle(input);
+                handler.handle(agentInput);
             } catch (RuntimeException e) {
                 out.println("✗ 内部错误: " + e.getMessage());
                 out.flush();
@@ -94,7 +123,14 @@ public final class TerminalLoop implements AutoCloseable {
         out.println("命令：");
         out.println("  /help  显示帮助");
         out.println("  /exit  退出会话（Ctrl-D 相同）");
+        if (skills != null) {
+            for (String name : skills.names())
+                out.println("  /" + name + "  按 skills/" + name + "/SKILL.md 执行 Skill");
+        }
         out.println("阶段：初始 [规划] 仅可只读；输入“执行”进入 [执行]；测试通过后进入 [验证]");
+        out.println("编辑：write_file / replace_text / edit_multiple 执行前展示 diff 并询问 批准？(y/n)；"
+                + "完整 diff 保存到 ~/.agent/logs/<session>/diffs/");
+        out.println("审查：任务结束前自动由审查子 Agent 对照 Spec 审查本轮 diff");
         out.flush();
     }
 

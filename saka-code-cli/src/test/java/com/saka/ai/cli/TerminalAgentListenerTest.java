@@ -2,13 +2,16 @@ package com.saka.ai.cli;
 
 import com.saka.ai.agent.AgentPhase;
 import com.saka.ai.agent.RetryLimitReport;
+import com.saka.ai.agent.ReviewResult;
 import com.saka.ai.agent.SpecMismatch;
+import com.saka.ai.types.FileDiff;
 import com.saka.ai.types.ToolCall;
 import com.saka.ai.types.ToolResult;
 import org.junit.jupiter.api.Test;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -200,5 +203,106 @@ class TerminalAgentListenerTest {
         assertTrue(output.contains("[规划] ✓ 已确认更新 Spec。"));
         assertTrue(output.contains("[规划] ✓ Spec 已更新: specs/current.md"));
         assertTrue(output.contains("[规划] ✓ 已拒绝更新 Spec，保持 Spec 不变。"));
+    }
+
+    @Test
+    void rendersDiffPreviewAndReadsApproval() {
+        StringWriter previewBuffer = new StringWriter();
+        TerminalAgentListener approving = new TerminalAgentListener(
+                new PrintWriter(previewBuffer), null, () -> "y");
+        FileDiff diff = new FileDiff("Service.java",
+                "--- a/Service.java\n+++ b/Service.java\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+                12, 3);
+
+        assertTrue(approving.approve(diff));
+        String output = previewBuffer.toString();
+        assertTrue(output.contains("─── 待修改：Service.java ───"));
+        assertTrue(output.contains("+ 12 行 / - 3 行"));
+        assertTrue(output.contains("-old"));
+        assertTrue(output.contains("+new"));
+        assertTrue(output.contains("批准？(y/n)"));
+
+        StringWriter rejectBuffer = new StringWriter();
+        TerminalAgentListener rejecting = new TerminalAgentListener(
+                new PrintWriter(rejectBuffer), null, () -> "n");
+        assertFalse(rejecting.approve(diff));
+    }
+
+    @Test
+    void foldsDiffPreviewAfterFortyLines() {
+        StringBuilder unified = new StringBuilder();
+        for (int i = 1; i <= 50; i++)
+            unified.append('+').append("line").append(i).append('\n');
+        FileDiff diff = new FileDiff("Big.java", unified.toString(), 50, 0);
+        StringWriter previewBuffer = new StringWriter();
+        TerminalAgentListener approving = new TerminalAgentListener(
+                new PrintWriter(previewBuffer), null, () -> "yes");
+
+        assertTrue(approving.approve(diff));
+        String output = previewBuffer.toString();
+        assertTrue(output.contains("已折叠 10 行，共 50 行"));
+        assertTrue(output.contains("+line40"));
+        assertFalse(output.contains("+line41"));
+    }
+
+    @Test
+    void rendersEditSummariesFromMetadata() {
+        listener.onToolCall(new ToolCall("call_0", "write_file", Map.of("path", "Service.java")));
+        assertEquals("", buffer.toString());
+
+        listener.onToolResult(new ToolCall("call_1", "write_file", Map.of("path", "Service.java")),
+                ToolResult.ok("written", Map.of("changes", List.of(change("Service.java", 12, 3, "applied")))));
+        listener.onToolResult(new ToolCall("call_2", "replace_text", Map.of("path", "Service.java")),
+                ToolResult.ok("replaced", Map.of("changes", List.of(change("Service.java", 2, 1, "applied")))));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("[规划] › Write(Service.java) +12 -3"));
+        assertTrue(output.contains("[规划] › Edit(Service.java) +2 -1"));
+    }
+
+    @Test
+    void rendersRejectedAndFailedEdits() {
+        Map<String, Object> rejected = change("B.java", 1, 0, "rejected");
+        listener.onToolResult(new ToolCall("call_1", "replace_text", Map.of("path", "B.java")),
+                ToolResult.error("rejected", Map.of("rejected", true, "changes", List.of(rejected))));
+
+        String rejectOutput = buffer.toString();
+        assertTrue(rejectOutput.contains("✗ 已拒绝修改: B.java（未写入）"));
+        assertFalse(rejectOutput.contains("replace_text 执行失败"));
+
+        Map<String, Object> applied = change("A.java", 2, 1, "applied");
+        Map<String, Object> failedEdit = new LinkedHashMap<>();
+        failedEdit.put("index", 2);
+        failedEdit.put("path", "C.java");
+        failedEdit.put("status", "error");
+        failedEdit.put("error", "old_text matched 0 times");
+        listener.onToolResult(new ToolCall("call_2", "edit_multiple", Map.of()),
+                ToolResult.error("partial", Map.of(
+                        "changes", List.of(applied),
+                        "edits", List.of(failedEdit))));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("› Edit(A.java) +2 -1"));
+        assertTrue(output.contains("✗ edit 2 (C.java): old_text matched 0 times"));
+    }
+
+    @Test
+    void rendersReviewResults() {
+        listener.onReviewResult(ReviewResult.parse("✓ 合规"));
+        listener.onReviewResult(ReviewResult.parse("✗ 越界：Service.java:12 — 超出 Spec"));
+
+        String output = buffer.toString();
+        assertTrue(output.contains("── 审查子 Agent ──"));
+        assertTrue(output.contains("[规划] ✓ 合规"));
+        assertTrue(output.contains("[规划] ✗ 越界：Service.java:12 — 超出 Spec"));
+    }
+
+    private static Map<String, Object> change(String path, int added, int removed, String status) {
+        Map<String, Object> change = new LinkedHashMap<>();
+        change.put("path", path);
+        change.put("added", added);
+        change.put("removed", removed);
+        change.put("status", status);
+        return change;
     }
 }
