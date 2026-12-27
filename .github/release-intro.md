@@ -1,6 +1,7 @@
 ### 功能
 
-- 阶段状态机：初始 `[规划]` 仅只读工具，用户输入“执行”进入 `[执行]`，`run_test` 通过后进入 `[验证]`；终端提示符与输出带阶段前缀
-- 重试上限：`run_test` 连续失败 3 次自动暂停，输出失败任务、最后 30 行输出与已尝试修复列表
-- Reverse Sync：新增 `report_spec_mismatch` 工具；代码与 Spec 不一致时等待用户确认是否更新 Spec，未确认前禁止修改 `specs/current.md`
-- 阶段切换、重试暂停与 Reverse Sync 事件记录到 JSONL 会话日志
+- 精确编辑：新增 `replace_text`（唯一匹配校验）与 `edit_multiple`（多处替换并返回每处状态）
+- Diff 预览与审批：`write_file` / `replace_text` / `edit_multiple` 执行前展示统一 diff 并询问 `批准？(y/n)`；`n` 丢弃并记录拒绝日志；支持 `--auto-approve` 或 `~/.agent/config.json`
+- Diff 落盘：完整 diff 保存到 `~/.agent/logs/{session}/diffs/`，终端只显示 `› Edit(文件) +N -M` 摘要
+- 审查子 Agent：任务结束前自动对照 Spec 审查本轮 diff，越界时要求向用户报告
+- 第一个 Skill：`skills/add-api/SKILL.md`，支持 `/add-api` 手动调用新增 API 接口流程
