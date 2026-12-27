@@ -35,4 +35,7 @@ public interface AgentListener {
 
     default void onSpecUpdated(String path) {
     }
+
+    default void onReviewResult(ReviewResult result) {
+    }
 }

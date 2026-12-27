@@ -27,4 +27,17 @@ class ToolCallTextTest {
                 ToolCallText.summary(new ToolCall("6", "report_spec_mismatch",
                         Map.of("spec", "s", "actual", "a", "location", "src/Foo.java:12"))));
     }
+
+    @Test
+    void summarisesEditingTools() {
+        assertEquals("Edit(src/Service.java)",
+                ToolCallText.summary(new ToolCall("1", "replace_text",
+                        Map.of("path", "src/Service.java", "old_text", "a", "new_text", "b"))));
+        assertEquals("Edit(2 edits)",
+                ToolCallText.summary(new ToolCall("2", "edit_multiple",
+                        Map.of("edits", java.util.List.of(Map.of(), Map.of())))));
+        assertEquals("Edit(1 edit)",
+                ToolCallText.summary(new ToolCall("3", "edit_multiple",
+                        Map.of("edits", java.util.List.of(Map.of())))));
+    }
 }

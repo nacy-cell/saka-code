@@ -6,6 +6,9 @@ import com.saka.ai.session.SessionLogger;
 import com.saka.ai.tools.ToolRegistry;
 import com.saka.ai.types.*;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.*;
@@ -23,6 +26,8 @@ public final class AgentLoop {
             "n", "no", "否", "不", "拒绝", "不更新", "不更新spec", "不更新 spec",
             "保持", "不改", "保持原样", "保持spec不变", "保持 spec 不变");
 
+    private static final Set<String> EDIT_TOOLS = Set.of("write_file", "replace_text", "edit_multiple");
+
     private final LlmClient llmClient;
     private final ToolRegistry tools;
     private final SessionLogger sessionLogger;
@@ -31,6 +36,8 @@ public final class AgentLoop {
     private final Path specFile;
     private final List<Message> history = new ArrayList<>();
     private final PhaseStateMachine phases;
+    private final DiffReviewer reviewer;
+    private final List<Path> pendingReviewDiffFiles = new ArrayList<>();
     private String currentTask = "";
     private int consecutiveTestFailures = 0;
     private final List<String> attemptedFixes = new ArrayList<>();
@@ -75,6 +82,7 @@ public final class AgentLoop {
                      Path specFile,
                      PhaseStateMachine phases) {
         this.llmClient = Objects.requireNonNull(llmClient, "llmClient");
+        this.reviewer = new DiffReviewer(this.llmClient);
         this.tools = Objects.requireNonNull(tools, "tools");
         this.sessionLogger = Objects.requireNonNull(sessionLogger, "sessionLogger");
         this.listener = Objects.requireNonNull(listener, "listener");
@@ -148,6 +156,19 @@ public final class AgentLoop {
             persist(assistant);
 
             if (!response.hasToolCalls()) {
+                if (!pendingReviewDiffFiles.isEmpty()) {
+                    List<Path> diffFiles = List.copyOf(pendingReviewDiffFiles);
+                    pendingReviewDiffFiles.clear();
+                    ReviewResult review = runReview(diffFiles);
+                    if (review != null && !review.compliant()) {
+                        Message feedback = Message.system("[审查] 审查子 Agent 发现越界修改：\n"
+                                + review.summaryLine()
+                                + "\n请向用户报告上述越界项，不得宣称任务完成。");
+                        history.add(feedback);
+                        persist(feedback);
+                        continue;
+                    }
+                }
                 if (response.content() != null && !response.content().isBlank())
                     listener.onAssistantText(response.content());
                 return;
@@ -195,6 +216,12 @@ public final class AgentLoop {
                 persistToolResult(call, result);
                 toolCallsUsed++;
 
+                if (executed) {
+                    collectReviewDiffFiles(result);
+                    if (isRejectedResult(result))
+                        persistRejectedChange(result);
+                }
+
                 if (executed && isSpecMismatchResult(result)) {
                     SpecMismatch mismatch = toSpecMismatch(result);
                     pendingSpecMismatch = mismatch;
@@ -229,17 +256,16 @@ public final class AgentLoop {
                                     + " 次，已暂停并等待用户指令；此工具调用未执行。";
                         }
                     }
-                } else if (executed && "write_file".equals(call.name()) && !result.error()) {
+                } else if (executed && isEditTool(call) && hasAppliedChange(result)) {
                     if (consecutiveTestFailures > 0)
-                        attemptedFixes.add("write_file " + writePath(call));
-                    if (specUpdatePending && isSpecFileWrite(call)) {
+                        attemptedFixes.add(describeEdit(call));
+                    if (specUpdatePending && specUpdateApplied(call, result)) {
                         specUpdatePending = false;
                         persist(Message.system("[Reverse Sync] Spec 已更新：" + specDisplayPath()
                                 + "；继续后续工作。"));
                         listener.onSpecUpdated(specDisplayPath());
                     }
                 }
-
             }
 
             if (paused)
@@ -308,25 +334,65 @@ public final class AgentLoop {
         if (PhaseStateMachine.REPORT_SPEC_MISMATCH_TOOL.equals(name))
             return null;
         if (specUpdatePending) {
-            if (isSpecFileWrite(call) || PhaseStateMachine.READ_ONLY_TOOLS.contains(name))
+            if (isSpecFileEdit(call)) {
+                if (targetsOnlySpec(call))
+                    return null;
+                return "Error: Reverse Sync 已确认更新 Spec，必须先单独更新 " + specDisplayPath()
+                        + "，不能在同一次调用中修改其他文件；" + name + " 暂不可用。";
+            }
+            if (PhaseStateMachine.READ_ONLY_TOOLS.contains(name))
                 return null;
             return "Error: Reverse Sync 已确认更新 Spec，必须先使用 write_file 更新 "
                     + specDisplayPath() + "，完成后再继续其他操作；" + name + " 暂不可用。";
         }
         if (!phases.allows(name))
             return phases.rejectionMessage(name);
-        if ("write_file".equals(name) && isSpecFileWrite(call))
+        if (isEditTool(call) && isSpecFileEdit(call))
             return "Error: 修改 Spec 必须通过 Reverse Sync：先调用 report_spec_mismatch "
                     + "报告不一致并等待用户确认是否更新 Spec；不得自行决定更新 "
                     + specDisplayPath() + "。";
         return null;
     }
 
-    private boolean isSpecFileWrite(ToolCall call) {
-        if (specFile == null || !"write_file".equals(call.name()))
+    private boolean isSpecFileEdit(ToolCall call) {
+        if (specFile == null)
             return false;
-        Object value = call.arguments().get("path");
-        if (!(value instanceof String text) || text.isBlank())
+        String name = call.name();
+        if ("write_file".equals(name) || "replace_text".equals(name))
+            return pathTargetsSpec(call.arguments().get("path"));
+        if ("edit_multiple".equals(name)) {
+            Object edits = call.arguments().get("edits");
+            if (!(edits instanceof List<?> list))
+                return false;
+            for (Object raw : list)
+                if (raw instanceof Map<?, ?> map && pathTargetsSpec(map.get("path")))
+                    return true;
+        }
+        return false;
+    }
+
+    private boolean targetsOnlySpec(ToolCall call) {
+        if (specFile == null)
+            return false;
+        String name = call.name();
+        if ("write_file".equals(name) || "replace_text".equals(name))
+            return pathTargetsSpec(call.arguments().get("path"));
+        if ("edit_multiple".equals(name)) {
+            Object edits = call.arguments().get("edits");
+            if (!(edits instanceof List<?> list) || list.isEmpty())
+                return false;
+            for (Object raw : list) {
+                Object path = raw instanceof Map<?, ?> map ? map.get("path") : null;
+                if (!pathTargetsSpec(path))
+                    return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean pathTargetsSpec(Object value) {
+        if (specFile == null || !(value instanceof String text) || text.isBlank())
             return false;
         try {
             Path candidate = Path.of(text);
@@ -337,6 +403,7 @@ public final class AgentLoop {
             return false;
         }
     }
+
     private String specDisplayPath() {
         if (specFile == null)
             return "specs/current.md";
@@ -373,6 +440,112 @@ public final class AgentLoop {
 
     private static Path defaultWorkingDirectory() {
         return Path.of("").toAbsolutePath().normalize();
+    }
+
+    private ReviewResult runReview(List<Path> diffFiles) {
+        ReviewResult result;
+        try {
+            result = reviewer.review(readSpecText(), diffFiles);
+        } catch (RuntimeException e) {
+            listener.onWarning("审查子 Agent 调用失败: " + e.getMessage());
+            persist(Message.system("[审查] 审查子 Agent 调用失败：" + e.getMessage()));
+            return null;
+        }
+        persist(Message.system("[审查] " + result.inlineSummary()));
+        listener.onReviewResult(result);
+        return result;
+    }
+
+    private String readSpecText() {
+        if (specFile == null || !Files.isRegularFile(specFile))
+            return null;
+        try {
+            return Files.readString(specFile, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void collectReviewDiffFiles(ToolResult result) {
+        Object changes = result.metadata().get("changes");
+        if (!(changes instanceof List<?> list))
+            return;
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> map) || !"applied".equals(map.get("status")))
+                continue;
+            if (!(map.get("diff_path") instanceof String text) || text.isBlank())
+                continue;
+            try {
+                Path path = Path.of(text);
+                if (!pendingReviewDiffFiles.contains(path))
+                    pendingReviewDiffFiles.add(path);
+            } catch (InvalidPathException ignored) {
+            }
+        }
+    }
+
+    private static boolean isRejectedResult(ToolResult result) {
+        return Boolean.TRUE.equals(result.metadata().get("rejected"));
+    }
+
+    private void persistRejectedChange(ToolResult result) {
+        List<String> paths = new ArrayList<>();
+        Object changes = result.metadata().get("changes");
+        if (changes instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> map && "rejected".equals(map.get("status"))
+                        && map.get("path") instanceof String text)
+                    paths.add(text);
+            }
+        }
+        String target = paths.isEmpty() ? "(未知文件)" : String.join(", ", paths);
+        persist(Message.system("[Diff 审批] 用户拒绝修改：" + target + "；变更已丢弃，文件未修改。"));
+    }
+
+    private static boolean isEditTool(ToolCall call) {
+        return EDIT_TOOLS.contains(call.name());
+    }
+
+    private static String describeEdit(ToolCall call) {
+        if ("edit_multiple".equals(call.name())) {
+            Object edits = call.arguments().get("edits");
+            int count = edits instanceof List<?> list ? list.size() : 0;
+            return "edit_multiple (" + count + (count == 1 ? " edit)" : " edits)");
+        }
+        return call.name() + " " + writePath(call);
+    }
+
+    private static boolean hasAppliedChange(ToolResult result) {
+        Object changes = result.metadata().get("changes");
+        if (changes instanceof List<?> list && !list.isEmpty()) {
+            for (Object item : list)
+                if (item instanceof Map<?, ?> map && "applied".equals(map.get("status")))
+                    return true;
+            return false;
+        }
+        return !result.error();
+    }
+
+    private boolean specUpdateApplied(ToolCall call, ToolResult result) {
+        if (!isSpecFileEdit(call))
+            return false;
+        Object changes = result.metadata().get("changes");
+        if (changes instanceof List<?> list && !list.isEmpty()) {
+            String specPath = normalizeSlashes(specDisplayPath());
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> map) || !"applied".equals(map.get("status")))
+                    continue;
+                if (map.get("path") instanceof String text
+                        && normalizeSlashes(text).equals(specPath))
+                    return true;
+            }
+            return false;
+        }
+        return !result.error();
+    }
+
+    private static String normalizeSlashes(String path) {
+        return path.replace('\\', '/');
     }
 
     private enum SyncDecision {

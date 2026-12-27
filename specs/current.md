@@ -1,18 +1,18 @@
-# Spec: 阶段门禁与迭代约束
+# Spec: 精确编辑、Diff 审批与审查子 Agent
 
 ## 变更行为
 
-运行时维护阶段状态机（PLANNING / EXECUTING / VERIFYING）并按阶段强制限制工具权限；`run_test` 连续失败 3 次时暂停并报告失败任务、最后 30 行输出与已尝试修复列表；发现代码与 Spec 不一致时通过 Reverse Sync 向用户报告 Spec 描述与实际发现（含文件:行号），等待用户确认是否更新 Spec，未确认前不得修改 Spec。
+新增 `replace_text` 与 `edit_multiple` 精确编辑工具；`write_file`、`replace_text`、`edit_multiple` 执行前生成统一 diff 并请求用户批准（`n` 丢弃并记录拒绝日志，非交互模式可通过 `--auto-approve` 或 `~/.agent/config.json` 的 `autoApprove` 跳过）；完整 diff 落盘到 `~/.agent/logs/{session}/diffs/`，终端只显示摘要行；任务结束前自动由独立审查子 Agent 对照 Spec 审查本轮 diff，不合规时向用户报告；新增 `skills/add-api/SKILL.md` 并支持 `/add-api` 手动调用。
 
 ## 接口契约
 
-- `PhaseStateMachine`：初始 `PLANNING`；用户输入“执行”或确认计划后切换到 `EXECUTING`；`run_test` 通过从 `EXECUTING` 切换到 `VERIFYING`，失败从 `VERIFYING` 切回 `EXECUTING`；`PLANNING` 仅允许 `read_file`、`grep`、`list_files`，`EXECUTING` 允许全部工具，`VERIFYING` 仅允许 `run_test` 与只读工具；`report_spec_mismatch` 在各阶段均可用
-- `AgentPhase`：终端前缀 `[规划]` / `[执行]` / `[验证]`，用于提示符与每行 Agent / 工具输出
-- 被阶段拒绝的工具调用返回错误 `ToolResult`，提示当前阶段与切换方式
-- 重试上限：`run_test` 连续失败 3 次时触发 `AgentListener.onRetryLimitReached(RetryLimitReport)`，输出失败任务、最后一次测试、已尝试修复列表与最后 30 行输出，并暂停当前轮次等待用户指令；测试通过或暂停后计数清零
-- `report_spec_mismatch(spec, actual, location)`：`location` 必须是 `file:line`（可带行范围）；`metadata` 含 `spec_mismatch=true`、`spec`、`actual`、`location`；运行时暂停并输出 Spec 描述 vs 实际发现（文件:行号），等待用户确认是否更新 Spec
-- 用户确认更新 Spec 后，必须先以 `write_file` 更新 `specs/current.md`，完成前阻止其他修改；用户拒绝时保持 Spec 不变；未经 Reverse Sync 确认直接写 `specs/current.md` 返回错误
-- `run_test` 工具 `metadata` 新增 `tail_30`（最后 30 行输出）
+- `replace_text(path, old_text, new_text)`：`old_text` 必须唯一匹配，0 次或多次匹配返回错误并包含出现次数；成功后替换该处文本并保留文件其余内容
+- `edit_multiple(edits)`：`edits` 为非空数组，每项 `{path, old_text, new_text}`，按顺序应用；返回每处状态（`applied` / `rejected` / `error`），`metadata.edits` 记录每处索引、路径与状态
+- `write_file` / `replace_text` / `edit_multiple` 的 `metadata.changes` 记录每个改动文件的 `path`、`added`、`removed`、`status` 与 `diff_path`；用户拒绝时 `metadata.rejected=true`
+- Diff 预览包含 `─── 待修改：{path} ───`、`+ N 行 / - M 行`、最多 40 行统一 diff（超出折叠）与 `批准？(y/n)`
+- `SessionDiffStore`：将完整统一 diff 保存到 `~/.agent/logs/{session}/diffs/`，返回保存路径
+- `DiffReviewer`：独立 system prompt，输入 Spec 全文 + diff 文件路径与内容，输出 `✓ 合规` 或 `✗ 越界：{文件}:{行号} — {原因}`（可多条）
+- `SkillRegistry`：读取 `skills/<name>/SKILL.md`，支持 `/add-api [参数]` 展开为携带 Skill 全文的用户消息
 
 ## 数据变更
 
@@ -20,7 +20,8 @@
 
 ## 约束条件
 
-- 阶段权限与 Spec 修改门禁由运行时强制执行，不依赖模型遵守 prompt
-- 阶段切换、重试暂停、Reverse Sync 报告与用户决定均以 `role=system` 记录到 JSONL 会话日志
-- Agent 不得自行决定以代码还是 Spec 为准，也不得未经用户确认修改 `specs/current.md`
-- 不修改现有工具 `read_file`、`write_file`、`run_shell`、`run_test`、`grep`、`list_files` 的对外行为（`run_test` 仅新增 `metadata` 字段）
+- 只修改 `write_file` / `replace_text` / `edit_multiple` 的对外行为：新增 diff 审批与 diff 落盘；`read_file`、`run_shell`、`run_test`、`grep`、`list_files`、`report_spec_mismatch` 不变
+- 用户拒绝的修改不得落盘；拒绝事件与审查结果以 `role=system` 记录到 JSONL 会话日志
+- 审查子 Agent 不合规时 Agent 不得直接结束，必须向用户报告越界项
+- `specs/current.md` 的修改保护覆盖全部编辑工具（`write_file`、`replace_text`、`edit_multiple`）；Reverse Sync 确认后须先单独更新 Spec
+- 阶段权限仍由运行时强制执行：`PLANNING` 与 `VERIFYING` 不允许编辑工具
